@@ -6,7 +6,6 @@ import {
   inspectNetwork as dockerInspectNetwork,
   removeNetwork as dockerRemoveNetwork,
   listNetworks as dockerListNetworks,
-  disconnectAllFromNetwork,
   pruneNetworks,
 } from './dockerClient';
 
@@ -15,7 +14,7 @@ import {
  * 
  * Manages isolated Docker networks for code execution sessions.
  * Each session gets its own network with an explicitly allocated /28 subnet
- * from configured address pools (10.201.0.0/16 and 10.202.0.0/16).
+ * from configured address pools (10.201.0.0/16 and 10.202.0.0/16 by default).
  * These ranges are deep inside RFC 1918 10.0.0.0/8 space and chosen to
  * avoid collisions with typical LAN subnets (192.168.x.x, 10.0-10.x),
  * Docker's default bridge (172.17.x.x), and the 172.16.0.0/12 corporate VPN range.
@@ -67,30 +66,30 @@ export function resetNetworkMetrics(): void {
 /**
  * Subnet Allocator - Manages IP subnet allocation from custom pools
  * Uses explicit subnet assignment to avoid Docker IPAM race conditions
+ *
+ * Subnets are handed out in rotation: each search starts after the last subnet
+ * offered and wraps around, skipping those in use. Always offering the lowest
+ * free one instead would make retries pick the same subnet again when it
+ * clashes with a network we don't manage.
  */
 class SubnetAllocator {
+  private subnetByNetwork: Map<string, string> = new Map();
   private usedSubnets: Set<string> = new Set();
-  private poolCounters: Map<string, number> = new Map();
+  private readonly totalCapacity = config.network.subnetPools.reduce((sum, pool) => sum + pool.capacity, 0);
+  private nextIndex = 0; // position across all pools, in order
 
-  constructor() {
-    // Initialize counters for each pool
-    for (const pool of config.network.subnetPools) {
-      this.poolCounters.set(pool.name, 0);
-    }
-  }
+  allocateSubnet(networkName: string): string | null {
+    // A leftover entry means the network was removed without us noticing
+    this.releaseSubnet(networkName);
 
-  allocateSubnet(): string | null {
-    // Try each pool in order
-    for (const pool of config.network.subnetPools) {
-      const counter = this.poolCounters.get(pool.name) || 0;
-
-      if (counter < pool.capacity) {
-        const subnet = this.generateSubnet(pool, counter);
-        if (subnet) {
-          this.poolCounters.set(pool.name, counter + 1);
-          this.usedSubnets.add(subnet);
-          return subnet;
-        }
+    for (let i = 0; i < this.totalCapacity; i++) {
+      const index = (this.nextIndex + i) % this.totalCapacity;
+      const subnet = this.subnetAt(index);
+      if (!this.usedSubnets.has(subnet)) {
+        this.nextIndex = (index + 1) % this.totalCapacity;
+        this.usedSubnets.add(subnet);
+        this.subnetByNetwork.set(networkName, subnet);
+        return subnet;
       }
     }
 
@@ -98,43 +97,48 @@ class SubnetAllocator {
     return null;
   }
 
-  private generateSubnet(pool: (typeof config.network.subnetPools)[number], counter: number): string | null {
-    // Each pool is a /16. We carve it into /28 subnets (16 IPs each).
-    // counter 0   → 10.x.0.0/28
-    // counter 1   → 10.x.0.16/28
-    // counter 15  → 10.x.0.240/28
-    // counter 16  → 10.x.1.0/28   etc.
-    const third = Math.floor(counter / 16);   // 0..255
-    const fourth = (counter % 16) * 16;       // 0,16,32..240
-    if (pool.name === 'pool1') {
-      return `10.201.${third}.${fourth}/28`;
-    } else if (pool.name === 'pool2') {
-      return `10.202.${third}.${fourth}/28`;
+  private subnetAt(index: number): string {
+    let offset = index;
+    for (const pool of config.network.subnetPools) {
+      if (offset < pool.capacity) {
+        // Each pool is a /16. We carve it into /28 subnets (16 IPs each).
+        // offset 0   → 10.x.0.0/28
+        // offset 1   → 10.x.0.16/28
+        // offset 15  → 10.x.0.240/28
+        // offset 16  → 10.x.1.0/28   etc.
+        const third = Math.floor(offset / 16);   // 0..255
+        const fourth = (offset % 16) * 16;       // 0,16,32..240
+        return `${pool.base}.${third}.${fourth}/28`;
+      }
+      offset -= pool.capacity;
     }
-    return null;
+    throw new RangeError(`Subnet index out of range: ${index}`);
   }
 
-  releaseSubnet(subnet: string): void {
+  /** Release the subnet held by a network. Returns it, or null if none was held. */
+  releaseSubnet(networkName: string): string | null {
+    const subnet = this.subnetByNetwork.get(networkName);
+    if (!subnet) return null;
+    this.subnetByNetwork.delete(networkName);
     this.usedSubnets.delete(subnet);
+    return subnet;
   }
 
   getStats() {
     const stats = {
-      totalUsed: 0,
-      totalAvailable: 0,
+      totalUsed: this.usedSubnets.size,
+      totalAvailable: this.totalCapacity,
       activeSubnets: this.usedSubnets.size,
       poolStats: {} as Record<string, any>,
     };
 
     for (const pool of config.network.subnetPools) {
-      const used = this.poolCounters.get(pool.name) || 0;
+      const used = [...this.usedSubnets].filter((subnet) => subnet.startsWith(`${pool.base}.`)).length;
       stats.poolStats[pool.name] = {
         used,
         available: pool.capacity,
         utilization: ((used / pool.capacity) * 100).toFixed(2) + '%',
       };
-      stats.totalUsed += used;
-      stats.totalAvailable += pool.capacity;
     }
 
     return stats;
@@ -272,7 +276,7 @@ export async function createSessionNetwork(sessionId: string): Promise<string> {
   }
 
   // Allocate a subnet from configured pools
-  const subnet = subnetAllocator.allocateSubnet();
+  const subnet = subnetAllocator.allocateSubnet(networkName);
   if (!subnet) {
     throw new Error('Failed to allocate subnet: all address pools exhausted');
   }
@@ -298,13 +302,13 @@ export async function createSessionNetwork(sessionId: string): Promise<string> {
     // Handle "network already exists" race condition
     if (error.message?.includes('already exists') || error.statusCode === 409) {
       logger.debug('NetworkManager', `Network ${networkName} already exists (concurrent creation)`);
-      subnetAllocator.releaseSubnet(subnet);
+      subnetAllocator.releaseSubnet(networkName);
       const existsNow = await dockerNetworkExists(networkName);
       if (existsNow) return networkName;
       throw new Error(`Network ${networkName} claimed to exist but not found`);
     }
 
-    subnetAllocator.releaseSubnet(subnet);
+    subnetAllocator.releaseSubnet(networkName);
 
     // If creation fails due to subnet conflict, try emergency cleanup
     if (error.message?.includes('address pool') || error.message?.includes('subnet') || error.message?.includes('overlap')) {
@@ -328,22 +332,13 @@ export async function deleteSessionNetwork(sessionId: string): Promise<void> {
   const networkName = `${config.network.sessionNetworkPrefix}${sessionId}`;
 
   try {
-    // Get subnet before deleting so we can release it
-    let subnet = '';
-    try {
-      const info = await dockerInspectNetwork(networkName);
-      subnet = info.subnet;
-    } catch {
-      // Network may already be gone
-    }
-
-    logger.info('NetworkManager', `Deleting network: ${networkName} (subnet: ${subnet})`);
-    await dockerRemoveNetwork(networkName);
+    logger.info('NetworkManager', `Deleting network: ${networkName}`);
+    await dockerRemoveNetwork(networkName); // succeeds if the network is already gone
     networkMetrics.networksDeleted++;
     logger.info('NetworkManager', `Network deleted: ${networkName}`);
 
+    const subnet = subnetAllocator.releaseSubnet(networkName);
     if (subnet) {
-      subnetAllocator.releaseSubnet(subnet);
       logger.debug('NetworkManager', `Subnet ${subnet} released back to pool`);
     }
   } catch (error: any) {
@@ -458,6 +453,7 @@ export async function emergencyNetworkCleanup(): Promise<void> {
     // Use SDK prune — no process spawn
     try {
       const deleted = await pruneNetworks(config.network.networkLabel);
+      deleted.forEach((name) => subnetAllocator.releaseSubnet(name));
       logger.info('NetworkManager', `Emergency prune removed ${deleted.length} networks`);
     } catch (pruneError: any) {
       if (pruneError.message?.includes('already running')) {
@@ -577,16 +573,9 @@ export async function aggressiveBulkNetworkCleanup(): Promise<number> {
     }
     logger.info('NetworkManager', `Found ${networks.length} networks for bulk removal`);
 
-    // Step 2: Force-disconnect all containers from these networks
-    logger.info('NetworkManager', 'Disconnecting containers from networks...');
-    await Promise.allSettled(
-      networks.map((name) => disconnectAllFromNetwork(name)),
-    );
-
-    // Step 3: Brief pause for Docker to process disconnections
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-
-    // Step 4: Bulk remove networks in parallel batches via SDK
+    // Step 2: Bulk remove empty networks in parallel batches via SDK.
+    // Networks with containers belong to active sessions, whose containers have
+    // no other network, so they must stay connected.
     logger.info('NetworkManager', 'Bulk removing networks in parallel...');
     const batchSize = 20;
 
@@ -594,12 +583,15 @@ export async function aggressiveBulkNetworkCleanup(): Promise<number> {
       const batch = networks.slice(i, i + batchSize);
       const results = await Promise.allSettled(
         batch.map(async (name) => {
+          const { containerCount } = await dockerInspectNetwork(name);
+          if (containerCount > 0) return false;
           const sessionId = name.replace(config.network.sessionNetworkPrefix, '');
           await deleteSessionNetwork(sessionId);
+          return true;
         }),
       );
 
-      removedCount += results.filter((r) => r.status === 'fulfilled').length;
+      removedCount += results.filter((r) => r.status === 'fulfilled' && r.value).length;
     }
 
     const duration = Date.now() - startTime;

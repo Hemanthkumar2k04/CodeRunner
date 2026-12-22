@@ -59,7 +59,7 @@ async function main() {
         if (progress.status === 'running') {
             process.stdout.write(`\r  Progress: ${progress.current}/${progress.total} tests completed`);
         }
-    });
+    }, serverUrl);
     
     const endTime = Date.now();
     const duration = ((endTime - startTime) / 1000).toFixed(2);

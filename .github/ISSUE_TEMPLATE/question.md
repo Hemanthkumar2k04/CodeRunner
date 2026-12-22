@@ -26,7 +26,7 @@ Describe what you've already tried or researched:
 ## Environment (if relevant)
 
 - **OS**: [e.g., Ubuntu 22.04]
-- **Node.js Version**: [e.g., 18.17.0]
+- **Node.js Version**: [e.g., 24.0.0]
 - **Docker Version**: [e.g., 24.0.6]
 
 ## Additional Information

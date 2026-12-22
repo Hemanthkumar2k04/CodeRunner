@@ -40,13 +40,13 @@ if [[ ! "$INTENSITY" =~ ^(light|moderate|heavy)$ ]]; then
     exit 1
 fi
 
-# Check if server is running (check 3000 for local dev, 8080 for docker)
+# Check if server is running (check 3000 for local dev, 3101 for docker)
 echo -e "${YELLOW}Checking server health...${NC}"
 SERVER_URL="http://localhost:3000"
 if ! curl -s -f "${SERVER_URL}/api/health" > /dev/null 2>&1; then
-    SERVER_URL="http://localhost:8080"
+    SERVER_URL="http://localhost:3101"
     if ! curl -s -f "${SERVER_URL}/api/health" > /dev/null 2>&1; then
-        echo -e "${RED}✗ Server is not running on port 3000 or 8080${NC}"
+        echo -e "${RED}✗ Server is not running on port 3000 or 3101${NC}"
         echo "Please start the server first:"
         echo "  ./setup.sh --docker  (for Docker)"
         echo "  cd server && npm run dev  (for local)"

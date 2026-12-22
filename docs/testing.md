@@ -1,340 +1,108 @@
 # Testing Guide
 
-Complete testing guide for CodeRunner, covering unit tests, integration tests, and performance load testing.
+## Running tests
 
-## Why Test?
-
-### Code Quality & Reliability
-
-- **Catch regressions**: Ensure new changes don't break existing functionality
-- **Validate behavior**: Confirm components work as designed
-- **Increase confidence**: Deploy with assurance that critical systems work
-- **Documentation**: Tests serve as executable documentation of expected behavior
-
-### Performance & Stability
-
-- **Load testing**: Verify system handles expected user concurrency
-- **Bottleneck identification**: Find performance issues before production
-- **Capacity planning**: Determine max concurrent users your infrastructure supports
-- **Regression detection**: Catch performance degradation early
-
-### System Components Requiring Testing
-
-- **Execution Queue**: Priority handling, concurrency management, timeout behavior
-- **Container Pool**: Lifecycle management, resource cleanup, reuse logic
-- **Network Management**: Docker network isolation, subnet allocation
-- **WebSocket Communication**: Real-time message delivery, session handling
-- **Configuration**: Environment variable loading, defaults application
-
-## Quick Start
-
-### Run All Tests
+Both suites, installing dependencies if they are missing:
 
 ```bash
 ./scripts/run-tests.sh
 ```
 
-This runs unit tests, integration tests, and basic validation across the entire project.
+| | Server (Jest) | Client (Vitest) |
+|---|---|---|
+| Directory | `server/` | `client/` |
+| All tests | `npm test` | `npm run test:run` |
+| Watch mode | `npm run test:watch` | `npm test` |
+| Coverage | `npm run test:coverage` | `npm run test:coverage` |
+| One file | `npx jest src/pool.test.ts --forceExit` | `npx vitest run src/lib/file-utils.test.ts` |
+| One test | add `-t "name"` | add `-t "name"` |
+| Types | `npx tsc --noEmit` | `npm run build` |
+| Lint | not set up | `npm run lint` |
 
-### Run Specific Test Suites
+There is no CI, so run these before opening a pull request.
 
-**Server Unit & Integration Tests**:
+## Server tests
 
-```bash
-cd server
-npm test
-```
+Tests sit next to the code in `server/src/*.test.ts`. They do not need Docker: `dockerode` or `dockerClient.ts` is replaced with a stand-in.
 
-**Client Unit Tests**:
+| File | Covers |
+|---|---|
+| `networkManager.subnets.test.ts` | Subnet reuse, release, clashes and custom pools, against a fake Docker that rejects overlaps |
+| `pool.cleanup.test.ts` | The cleanup job removes unknown containers but not ones that are still starting |
+| `pool.isolation.test.ts` | Containers join only their own session's network, and stay connected during bulk cleanup |
+| `networkManager.test.ts` | Network names, metrics and statistics |
+| `pool.test.ts` | Pool metrics and statistics |
+| `dockerClient.test.ts` | Docker API calls |
+| `config.test.ts` | Defaults and validation of settings |
+| `adminMetrics.test.ts`, `pipelineMetrics.test.ts` | Metrics and percentiles |
+| `testRunner.test.ts` | Starting and stopping load tests |
 
-```bash
-cd client
-npm run test:run
-```
+`index.ts` has no tests. That includes the execution queue, file validation, the run commands and all socket events, so check changes there by running the app.
 
-**Performance Load Testing**:
+Things to know:
 
-```bash
-./scripts/run-load-tests.sh
-```
+- Use `--forceExit` when running a single file. Importing `adminMetrics.ts` starts timers that otherwise keep Jest from exiting.
+- `testRunner.test.ts` starts the real load tester against `localhost:3000`. Stop your development server first.
+- Jest is configured with `resetMocks`, which clears `jest.fn()` implementations before every test. Set them in `beforeEach`, or use plain functions in `jest.mock` factories.
 
-## Server Tests
+## Client tests
 
-### Overview
+> [!WARNING]
+> The client tests do not test the client. None of them import anything from `client/src`; each one checks a copy of the logic written inside the test file. They pass even when the application is broken.
 
-The server test suite covers critical backend components with ~100+ test cases ensuring reliability and correctness.
+Until they are rewritten, check client changes with `npm run build`, `npm run lint` and in the browser. New tests should import the module they test.
 
-**Location**: `server/tests/server.test.ts`
+## Load tests
 
-### What's Tested
-
-#### 1. Configuration Management
-
-- Environment variable loading
-- Default value application
-- Type validation
-- Error handling for missing required configs
-
-#### 2. Execution Queue System
-
-- **Task queueing**: Adding tasks with different priorities
-- **Priority sorting**: WebSocket > API > Notebook order
-- **Concurrency control**: Limiting concurrent executions (default: 50)
-- **Queue capacity**: Enforcing 200-task limit
-- **Task timeout**: 60-second expiration
-- **Non-blocking execution**: Verifying fire-and-forget pattern
-- **Metrics tracking**: Success/failure/timing metrics
-
-#### 3. Container Pool Management
-
-- Container creation and destruction
-- Pool lifecycle (creation, reuse, cleanup)
-- TTL management (60-second timeout)
-- Metrics collection
-- Resource cleanup on session end
-
-#### 4. Network Management
-
-- Docker network creation
-- Subnet allocation (172.25.x.0/24 pattern)
-- Network isolation per session
-- Cleanup on network deletion
-
-### Running Server Tests
+Load tests send many simultaneous requests to `POST /api/run` on a running server.
 
 ```bash
-cd server
-npm test
+./scripts/run-load-tests.sh [light|moderate|heavy] [languages]
+./scripts/run-load-tests.sh light python,cpp
 ```
 
-### Test Output
+| Intensity | Connections | Duration per program |
+|---|---|---|
+| `light` | 10 | 30 s |
+| `moderate` (default) | 50 | 60 s |
+| `heavy` | 100 | 90 s |
 
-Successful test run shows:
-
-```
-PASS  tests/server.test.ts
-  ✓ Queue Management
-    ✓ Enqueue task with priority
-    ✓ Sort tasks by priority then FIFO
-    ✓ Enforce max concurrent limit
-    ✓ Remove expired tasks
-  ✓ Container Pool
-    ✓ Create container on demand
-    ✓ Reuse container within TTL
-    ✓ Clean up expired containers
-  ✓ Network Management
-    ✓ Create isolated network
-    ✓ Allocate unique subnet
-    ✓ Clean up network
-
-Tests:  73 passed, 0 failed
-```
-
-## Client Tests
-
-### Overview
-
-Frontend tests ensure UI components work correctly and integration with backend is seamless.
-
-**Location**: `client/src/**/*.test.tsx`
-
-### What's Tested
-
-- Component rendering
-- User interaction handling
-- Socket.IO communication
-- File explorer operations
-- Code editor functionality
-- Console output display
-
-### Running Client Tests
+The script looks for a server on port 3000 (local development), then on 3101 (Docker Compose). To test another address, call the runner directly:
 
 ```bash
-cd client
-npm run test:run
+node server/tests/run-tests.js light --languages=python --server=http://localhost:3000
 ```
 
-### Watch Mode (During Development)
+Two programs run for each language, one simple and one complex, picked at random from `server/tests/programs/`. The languages are Python, JavaScript, Java and C++ by default. SQL is left out because every request would start a new PostgreSQL server; add it with `sql` in the language list.
+
+Reports are saved in `server/tests/reports/` and shown in the dashboard's Load Tests tab, where you can also start tests. Tests started from the dashboard always use port 3000.
+
+### Reading the results
+
+Every `/api/run` request starts a new container, so load tests measure cold starts. Users in the browser reuse containers and see faster runs.
+
+If results are poor:
+
+1. Check `docker stats` for CPU or memory pressure.
+2. Look at the Metrics tab, or `GET /admin/pipeline-metrics`, for execution times by language.
+3. Look at the Logs tab for container or network errors.
+4. Adjust `MAX_CONCURRENT_SESSIONS`. A lower value can help on a small machine, because containers then compete less.
+
+## Benchmark
+
+`server/tests/performance.test.ts` measures one request at a time for each language. Despite its name it is a script, not a Jest test. With the server running on port 3000 and all images built:
 
 ```bash
-cd client
-npm run test
+cd server && npx ts-node tests/performance.test.ts
 ```
 
-## Performance Load Testing
-
-### Quick Start
-
-```bash
-./scripts/run-load-tests.sh [light|moderate|heavy]
-```
-
-This runs the load test using `autocannon`:
-
-- **Light**: 10 concurrent connections, 30s
-- **Moderate**: 50 concurrent connections, 60s
-- **Heavy**: 100 concurrent connections, 90s
-
-### Manual Execution
-
-You can run the underlying test runner directly:
-
-```bash
-node server/tests/run-tests.js [intensity]
-```
-
-### Parameters
-
-- `intensity`: one of `light`, `moderate`, `heavy` (default: `moderate`)
-- `--languages=...`: comma-separated list of languages to test (e.g. `python,javascript`)
-
-The load tester runs multiple language scenarios including Python, JavaScript, Java, C++, and SQL.
-
-### Interpreting Results
-
-Results are printed directly to the console with:
-- Throughput (Requests/sec)
-- Latency (P50, P95, P99)
-- Error rate
-- Detailed tables per endpoint
-
-### Performance Optimization Tips
-
-If load test results are poor:
-
-1. **Increase max concurrent sessions** in config (default: 50)
-
-   ```bash
-   # In server/.env
-   MAX_CONCURRENT_SESSIONS=100
-   ```
-
-2. **Monitor container reuse**
-   - Check `GET /api/queue-stats` for reuse rate
-   - Aim for >80% reuse rate
-   - Increase container TTL if reuse low
-
-3. **Check Docker resources**
-   - Ensure sufficient CPU/memory
-   - Monitor with `docker stats`
-   - Consider removing unused containers
-
-4. **Profile bottleneck**
-   - Check `GET /api/admin/metrics`
-   - Identify slowest component
-   - Optimize or add resources
-
-### Batch Load Testing
-
-Run multiple load tests using the intensity flag:
-
-```bash
-./scripts/run-load-tests.sh light
-./scripts/run-load-tests.sh moderate
-./scripts/run-load-tests.sh heavy
-```
-
-## Continuous Testing Strategy
-
-### Before Each Commit
-
-```bash
-cd server && npm test  # Ensure no regressions
-cd client && npm run test:run
-```
-
-### Weekly Load Testing
-
-Run moderate load test to catch performance degradation:
-
-```bash
-./scripts/run-load-tests.sh moderate
-```
-
-### Before Release
-
-1. Run full test suite: `./scripts/run-tests.sh`
-2. Run stress test (heavy intensity)
-3. Review performance metrics
-4. Verify no regressions from previous versions
-
-### Production Monitoring
-
-After deployment:
-
-- Monitor production metrics at `GET /api/queue-stats`
-- Watch response times and success rates
-- Adjust `MAX_CONCURRENT_SESSIONS` if needed
+It **replaces** [performance.md](performance.md) with the new results, so restore the explanatory text there afterwards.
 
 ## Troubleshooting
 
-### Server Tests Failing
-
-**Issue**: Docker not found
-
-```bash
-# Ensure Docker daemon is running
-sudo systemctl start docker
-```
-
-**Issue**: Port already in use
-
-```bash
-# Find process using port 3000
-lsof -i :3000
-kill -9 <PID>
-```
-
-### Load Test failing
-
-**Issue**: Server not responding
-
-```bash
-# Ensure backend is running
-# Docker:
-./setup.sh --docker
-# Local:
-cd server && npm run dev
-```
-
-**Issue**: Low success rate (<90%)
-
-- Server may be overloaded
-- Reduce intensity to `light`
-- Check logs for errors
-- Increase `MAX_CONCURRENT_SESSIONS` and restart
-
-## Advanced Testing
-
-### Code Coverage
-
-Server tests have high coverage of critical components:
-
-```bash
-cd server
-npm test -- --coverage
-```
-
-### Integration Testing
-
-Tests verify components work together:
-
-- Queue → Container Pool → Docker integration
-- WebSocket → Queue → Execution flow
-- Network Management → Container lifecycle
-
-### Profile Local Changes
-
-Develop and test improvements:
-
-```bash
-# Make changes, then run targeted test
-cd server && npm test -- --testNamePattern="Queue"
-```
-
-## Test Maintenance
-
-- Update tests when behavior changes
-- Add tests for new features
-- Keep load test scenarios current with supported languages
-- Remove obsolete test cases
+| Problem | Likely cause |
+|---|---|
+| Jest prints results but does not exit | Run it with `--forceExit` |
+| Server exits with "Docker daemon is not running or not accessible" | Start Docker, or add your user to the `docker` group |
+| Runs fail with "No such image" | Build the runtime images with `./setup.sh --skip-deps` |
+| Load test says no server is running | Start one with `cd server && npm run dev`, or `./setup.sh --docker` |

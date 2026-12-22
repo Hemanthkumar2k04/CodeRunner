@@ -9,7 +9,6 @@ import {
   waitForHealthy,
   startContainer,
 } from './dockerClient';
-import { getOrCreateSessionNetwork } from './networkManager';
 
 /**
  * Session Container with TTL
@@ -49,6 +48,10 @@ class SessionContainerPool {
   // Mutex: pending container acquisition promises to prevent race conditions
   // Key: "sessionId:language" -> Promise that resolves to containerId
   private pendingAcquisitions: Map<string, Promise<string>> = new Map();
+
+  // One entry per container being created, from before Docker is asked for it until
+  // it is in the pool. Matched by label, as the container ID is not known at first.
+  private startingContainers: Set<{ sessionId: string; language: string }> = new Set();
 
   // Cleanup metrics
   private metrics: CleanupMetrics = {
@@ -128,7 +131,8 @@ class SessionContainerPool {
       }
     }
 
-    // 2. Safety Net: Find orphaned "coderunner-session" containers not in our pool
+    // 2. Safety Net: Find orphaned "coderunner-session" containers that are neither
+    //    in our pool nor on their way into it
     try {
       const allSessionContainers = await listContainers({ 'type': 'coderunner-session' });
 
@@ -142,6 +146,7 @@ class SessionContainerPool {
 
       const orphanedIds = allSessionContainers
         .filter((c) => !activeContainerIds.has(c.id) && !activeContainerIds.has(c.id.substring(0, 12)))
+        .filter((c) => !this.isStarting(c.labels.session, c.labels.language))
         .map((c) => c.id);
 
       if (orphanedIds.length > 0) {
@@ -163,7 +168,16 @@ class SessionContainerPool {
   }
 
   /**
-   * Cleanup all containers for a specific session (on disconnect)
+   * Whether a container for this session and language is still being created
+   */
+  private isStarting(sessionId: string, language: string): boolean {
+    return [...this.startingContainers].some(
+      (c) => c.sessionId === sessionId && c.language === language
+    );
+  }
+
+  /**
+   * Get cleanup metrics with current container counts
    */
   getMetrics(): CleanupMetrics {
     // Update active container count
@@ -266,26 +280,17 @@ class SessionContainerPool {
       }
     }
 
-    // Create new container and network concurrently with mutex
-    logger.info('Pool', `Creating new network and container for ${sessionId}:${language}`);
+    logger.info('Pool', `Creating new container for ${sessionId}:${language}`);
 
-    // We package the entire concurrent creation process into the mutex promise
+    const starting = { sessionId, language };
+    this.startingContainers.add(starting);
+
+    // We package the entire creation process into the mutex promise
     const creationPromise = (async () => {
       const startTime = Date.now();
 
-      // Fire network and container creation at the exact same time
-      const [networkName, containerId] = await Promise.all([
-        getOrCreateSessionNetwork(sessionId),
-        this.createContainer(language, sessionId)
-      ]);
-
-      // Connect the new container to the new network
-      await dockerClient.docker.getNetwork(networkName).connect({
-        Container: containerId
-      });
-
-      // Start the container AFTER it's connected to the network
-      await dockerClient.startContainer(containerId);
+      const containerId = await this.createContainer(language, sessionId, networkName);
+      await startContainer(containerId);
 
       // For Postgres, wait for initialization with readiness polling after start.
       // Must use psql (not pg_isready) to verify the devdb database is actually
@@ -302,15 +307,14 @@ class SessionContainerPool {
         logger.info('Pool', `Postgres ready in ${containerId.substring(0, 12)}`);
       }
 
-      logger.debug('Pool', `Concurrent init for ${containerId.substring(0, 12)} done in ${Date.now() - startTime}ms`);
-      return { containerId, networkName };
+      logger.debug('Pool', `Init for ${containerId.substring(0, 12)} done in ${Date.now() - startTime}ms`);
+      return containerId;
     })();
 
-    // We only need the container ID for the mutex map
-    this.pendingAcquisitions.set(mutexKey, creationPromise.then(res => res.containerId));
+    this.pendingAcquisitions.set(mutexKey, creationPromise);
 
     try {
-      const { containerId, networkName } = await creationPromise;
+      const containerId = await creationPromise;
 
       this.metrics.containersCreated++;
       adminMetrics.trackContainerCreated(containerId);
@@ -332,6 +336,7 @@ class SessionContainerPool {
       return containerId;
     } finally {
       this.pendingAcquisitions.delete(mutexKey);
+      this.startingContainers.delete(starting);
     }
   }
 
@@ -387,12 +392,14 @@ class SessionContainerPool {
   }
 
   /**
-   * Create a new container with networking via Docker SDK.
-   * Eliminates process-spawning overhead of `docker run`.
+   * Create a new container on the session's network via Docker SDK.
+   * SECURITY: The network must be set at creation. Connecting it afterwards leaves
+   * the container on Docker's default bridge as well, where all sessions meet.
    */
   private async createContainer(
     language: string,
-    sessionId: string
+    sessionId: string,
+    networkName: string
   ): Promise<string> {
     const runtimeConfig = config.runtimes[language as keyof typeof config.runtimes];
 
@@ -410,11 +417,11 @@ class SessionContainerPool {
           'session': sessionId,
           'language': language,
         },
+        networkName,
         memory,
         cpus: config.docker.cpus,
         env: language === 'sql' ? ['POSTGRES_PASSWORD=root', 'POSTGRES_USER=root', 'POSTGRES_DB=devdb'] : undefined,
         cmd: language === 'sql' ? undefined : ['tail', '-f', '/dev/null'],
-        // NetworkMode will be set manually via network.connect() after creation
       });
 
       logger.info('Pool', `Container created: ${containerId.substring(0, 12)} (${language})`);

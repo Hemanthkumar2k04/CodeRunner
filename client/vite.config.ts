@@ -58,10 +58,6 @@ export default defineConfig({
         target: 'http://localhost:3000',
         changeOrigin: true,
       },
-      '/admin/students': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
       '/admin/metrics': {
         target: 'http://localhost:3000',
         changeOrigin: true,
@@ -95,10 +91,6 @@ export default defineConfig({
         changeOrigin: true,
       },
       '/admin/run-load-test': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/execute': {
         target: 'http://localhost:3000',
         changeOrigin: true,
       },

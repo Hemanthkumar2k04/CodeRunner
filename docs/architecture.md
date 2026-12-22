@@ -1,512 +1,208 @@
 # System Architecture
 
-Comprehensive guide to CodeRunner's architecture and how all components work together.
+How CodeRunner is put together and what happens when someone presses Run.
 
 ## Overview
 
-CodeRunner is a distributed code execution platform that safely executes user code in isolated Docker containers. The system manages execution requests through a priority-based queue and maintains container pools for different programming languages.
+CodeRunner has three parts:
 
-### High-Level Architecture
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                      Client (Browser)                       │
-│          React App with Monaco Editor + WebSocket           │
-└──────────────────────┬──────────────────────────────────────┘
-                       │ WebSocket Connection
-┌──────────────────────▼──────────────────────────────────────┐
-│                   Backend Server (Node.js)                  │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │         HTTP Routes & WebSocket Handlers             │   │
-│  │    - Code Execution  - File Management              │   │
-│  │    - Session Control - Admin Metrics                │   │
-│  └──────────────────────┬───────────────────────────────┘   │
-│                         │                                     │
-│  ┌──────────────────────▼───────────────────────────────┐   │
-│  │         Execution Queue System                       │   │
-│  │   ┌─────────────────────────────────────────────┐    │   │
-│  │   │  - Task Prioritization (WebSocket > API)    │    │   │
-│  │   │  - Concurrency Control (Max 50 concurrent)  │    │   │
-│  │   │  - Timeout Management (60s expiration)      │    │   │
-│  │   └─────────────────────────────────────────────┘    │   │
-│  └──────────────────────┬───────────────────────────────┘   │
-│                         │                                     │
-│  ┌──────────────────────▼───────────────────────────────┐   │
-│  │      Container Pool Management                       │   │
-│  │   ┌─────────────────────────────────────────────┐    │   │
-│  │   │  - Python Runtime Containers                │    │   │
-│  │   │  - JavaScript Runtime Containers            │    │   │
-│  │   │  - Java Runtime Containers                  │    │   │
-│  │   │  - C++ Runtime Containers                   │    │   │
-│  │   │  - PostgreSQL Database Containers             │    │   │
-│  │   └─────────────────────────────────────────────┘    │   │
-│  └──────────────────────────────────────────────────────┘   │
-└─────────────────────────────────────────────────────────────┘
-                       │
-         ┌─────────────┴─────────────┐
-         │    Docker Network         │
-         │  (Isolated Containers)    │
-         └───────────────────────────┘
-```
-
-## Core Components
-
-### 1. Frontend (Client)
-
-**Location**: `client/src/`
-
-**Key Responsibilities**:
-
-- Render code editor with Monaco Editor integration
-- Manage file structure UI with collapsible sidebar
-- Handle user interactions for code execution
-- Display real-time execution output via WebSocket
-- Support multi-console tabs for different file executions
-- Provide admin dashboard for system metrics and monitoring at `/admin`
-- Port 8080: Main entrance (via Nginx reverse proxy)
-- Port 5173: Local development frontend (Vite)
-
-**Key Files**:
-
-- `App.tsx` - Main application component with routing to `/editor` by default
-- `Workspace.tsx` - Main workspace layout with collapsible sidebar support
-- `CodeEditor.tsx` - Monaco Editor integration
-- `Console.tsx` - Output display component
-- `FilePreview.tsx` - File explorer and management
-- `AdminPage.tsx` - Admin dashboard with system metrics and monitoring
-- `ResponsiveLayout.tsx` - Responsive layout with collapsible sidebar toggle
-
-**Recent Enhancements (Feb 2026)**:
-
-- Added `/api/health` endpoint for Docker health checks and orchestration
-- Enhanced admin dashboard with real-time system metrics (CPU, memory, uptime)
-- Unified admin key authentication via `X-Admin-Key` header
-
-### 2. Backend Server
-
-**Location**: `server/src/`
-
-**Main Responsibilities**:
-
-- Handle HTTP API requests
-- Manage WebSocket connections
-- Coordinate task execution
-- Manage container lifecycle
-- Maintain session state
-
-**Key Files**:
-
-- `index.ts` - Express server setup and routes
-- `kernelManager.ts` - Jupyter kernel management
-- `pool.ts` - Container pool lifecycle management
-- `config.ts` - Configuration management
-
-### 3. Execution Queue System
-
-**Location**: `server/src/index.ts`
-
-The queue is the heart of CodeRunner's execution model, managing task prioritization and concurrent container execution.
-
-**Architecture**:
-
-```typescript
-ExecutionQueue {
-  queue: QueuedTask[]        // Pending tasks, sorted by priority
-  activeCount: number        // Currently executing tasks
-  maxConcurrent: number      // Concurrency limit (default: 50)
-  completedTasks: number     // Success counter
-  failedTasks: number        // Error counter
-  taskTimes: number[]        // Recent execution times
-}
-
-interface QueuedTask {
-  task: () => Promise<void>  // Execution function
-  priority: number           // Higher = more important
-  timestamp: number          // Queue entry time
-  language?: string          // For metrics tracking
-}
-```
-
-**Priority Levels**:
-| Source | Priority | Use Case |
-|--------|----------|----------|
-| WebSocket | 2 | User clicking "Run" |
-| HTTP API | 1 | Programmatic execution |
-| Notebooks | 0 | Background kernel execution |
-
-**Task Processing**:
-
-1. Client sends execution request via WebSocket or HTTP
-2. Task is added to queue with appropriate priority
-3. Queue sorts tasks by priority (descending), then FIFO
-4. When concurrency slots available, task is executed
-5. Task execution is non-blocking (fire-and-forget pattern)
-6. On completion, metrics are recorded and next task is processed
-
-**Key Optimization**: Tasks are executed without `await`, allowing true parallel execution without blocking the event loop.
-
-### 4. Health Checks
-
-**Location**: `server/src/index.ts` -> `/api/health`
-
-Used by Docker Compose for service orchestration and by monitoring tools to verify backend readiness. Returns status and server uptime.
-
-### 4. Container Pool Management
-
-**Location**: `server/src/pool.ts`
-
-Manages Docker containers for each language runtime.
-
-**Container Lifecycle**:
+- a **React client** with a Monaco editor, a file tree and a console
+- a **Node.js server** that queues executions and drives Docker
+- short-lived **runtime containers**, one image per language, where user code runs
 
 ```
-Request for Language X
-    │
-    ▼
-Check if container available in pool
-    │
-    ├─ Yes → Reuse container (200-400ms)
-    │
-    └─ No → Create new container (1-2s first run)
-    │
-    ▼
-Execute code in container
-    │
-    ▼
-Return output to client
-    │
-    ▼
-Container TTL = 60 seconds
-    │
-    ├─ Used again → Reset TTL
-    │
-    └─ Unused → Auto cleanup
+Browser ──── Socket.IO + HTTP ────► Server ──── Docker Engine API ────► Runtime containers
+                                      │                                  one network per user session
+                                      ├─ ExecutionQueue    who runs next
+                                      ├─ SessionPool       container reuse and expiry
+                                      ├─ NetworkManager    networks and subnets
+                                      └─ KernelManager     notebook processes
 ```
 
-**Container Features**:
+| Setup | Client | Server | How the browser reaches the server |
+|---|---|---|---|
+| Local development | Vite on `:5173` | `:3000` | Vite proxies `/api` and `/admin/*`; the socket connects to `:3000` directly |
+| Docker Compose | nginx on `:3101` | `:3100`, internal only | nginx proxies `/api/` and `/socket.io/`, and answers `/admin` with 403 |
 
-- Isolated Docker networks for each session
-- Resource limits (CPU, memory)
-- Automatic cleanup after TTL expires
-- Metrics collection (container creation time, reuse rate)
+All server state (queue, pool, metrics, logs) is in memory and is lost on restart. Run only one server per Docker host: each server removes session containers it does not recognise, so two would delete each other's.
 
-**Supported Languages**:
+## Life of an execution
 
-- Python 3.x
-- JavaScript/Node.js
-- Java 11+
-- C++ (g++)
-- PostgreSQL/SQL
+1. The client emits `run` with the active file marked `toBeExec`, the other files of the same language, and data files such as `.csv` and `.json`.
+2. The server applies the per-socket rate limit and puts the request in the queue.
+3. When a slot is free, the server validates the files.
+4. It gets a container from the pool, creating the session's network and the container if needed.
+5. The files are streamed into `/app` as an in-memory tar archive. Nothing is written to the host's disk.
+6. The language's command is executed in the container. Output is batched every 100 ms and sent as `output` events. Text from `input` events goes to stdin.
+7. When the process ends the server sends `exit` with the exit code and duration, and returns the container to the pool.
 
-### 5. WebSocket Real-Time Communication
+`POST /api/run` follows the same steps in a separate function (`executeWithSessionContainer`), waits for the program to finish, and returns everything in one response.
 
-**Location**: `server/src/index.ts` and `lib/socket.ts`
+### Commands
 
-**Message Flow**:
+| Language | Image | Command |
+|---|---|---|
+| `python` | `python-runtime` (3.12 with numpy, pandas, matplotlib, scipy, scikit-learn, seaborn, pillow) | `python -u <file>` |
+| `javascript` | `javascript-runtime` (Node 18) | `node <file>` |
+| `cpp` | `cpp-runtime` (Alpine GCC) | compiles every `.c` file with `gcc`, or every C++ file with `g++`, in the top-level folder, then runs the result |
+| `java` | `java-runtime` (JDK 17) | compiles every `.java` file, then runs the class named after the active file |
+| `sql` | `postgres-runtime` (PostgreSQL 15) | `psql -f <file>` against a server inside the container |
 
+## Server
+
+Located in `server/src/`.
+
+| File | Responsibility |
+|---|---|
+| `index.ts` | HTTP routes, socket events, `ExecutionQueue`, file validation, commands, startup checks, cleanup timers, shutdown |
+| `pool.ts` | Containers per session: creation, reuse, expiry |
+| `networkManager.ts` | Session networks, subnet allocation, orphan cleanup |
+| `kernelManager.ts` | Notebook kernels |
+| `dockerClient.ts` | The only module that talks to the Docker Engine API |
+| `adminRoutes.ts` | `/admin/*` endpoints and their authentication |
+| `adminMetrics.ts`, `pipelineMetrics.ts` | Usage metrics and execution timings |
+| `testRunner.ts` | Starts load tests for the admin dashboard |
+| `config.ts` | Settings from environment variables |
+| `logger.ts` | In-memory log buffer |
+
+### Execution queue
+
+| Setting | Default | Variable |
+|---|---|---|
+| Executions at once | 50 | `MAX_CONCURRENT_SESSIONS` |
+| Waiting requests | 200 | `MAX_QUEUE_SIZE` |
+| Longest wait | 60 s | `QUEUE_TIMEOUT` |
+
+Browser runs have priority 2 and `/api/run` has priority 1; equal priorities run in order of arrival. Notebook cells do not use the queue. When the queue is full, `/api/run` answers 503.
+
+### Container pool
+
+The pool is keyed by session. For browser users the session is the Socket.IO connection (`socket.id`), not the `sessionId` in event payloads, which only identifies one run.
+
+- A container is reused by later runs of the same language in the same session. If it is still busy or being cleaned, another one is created.
+- It is removed after 90 seconds without use (`SESSION_TTL`), or when the user disconnects. The expiry check runs every 30 seconds.
+- `/app` and `/tmp` are emptied after Python and SQL runs. For JavaScript, C/C++ and Java they are left as they are unless `SKIP_STATELESS_CLEANUP=false`.
+- SQL containers keep their database between runs, so tables persist until the container is removed.
+- Each `/api/run` request is a new session, so it always starts a new container. That container stays until it expires.
+
+| Container | Memory | CPUs |
+|---|---|---|
+| JavaScript, C/C++, Java | 512 MB (`DOCKER_MEMORY`) | 0.5 (`DOCKER_CPUS`) |
+| Python | 2 GB (`DOCKER_MEMORY_PYTHON`) | 0.5 |
+| SQL | 1 GB (`DOCKER_MEMORY_SQL`) | 0.5 |
+| Notebook | 1 GB (`DOCKER_MEMORY_SQL`) | 1 (`DOCKER_CPUS_NOTEBOOK`) |
+
+### Networks
+
+Each session has its own bridge network, `coderunner-session-<id>`, so programs in one session can talk to each other, for example a socket server and its client. Containers are attached to this network only, which keeps them out of reach of other sessions.
+
+- Every network gets a `/28` subnet from two pools, `10.201.0.0/16` and `10.202.0.0/16` by default, which allows 8192 networks at a time. Change them with `DOCKER_SUBNET_POOL1` and `DOCKER_SUBNET_POOL2` if they clash with your LAN.
+- Subnets are handed out in rotation and released when the network is removed. If one turns out to be taken, the retry uses a different one.
+- Empty networks older than 60 seconds are removed every 2 minutes, regardless of age when many pile up. Networks in use are left alone.
+
+### Notebooks
+
+Each open `.ipynb` file has a kernel: a Python process in its own container that lives until the user disconnects or shuts it down, so variables persist between cells. The server sends cells to its stdin and recognises output, images and errors by marker lines. Only the connection that started a kernel can use it.
+
+### Logging
+
+Only errors and startup, shutdown and client connection messages are printed to the terminal. Everything else goes to an in-memory buffer of 2000 entries, shown in the dashboard's Logs tab.
+
+## Client
+
+Located in `client/src/`.
+
+| File | Responsibility |
+|---|---|
+| `App.tsx` | Routes (`/editor`, `/admin`), page layout, choosing which files a run sends |
+| `stores/useEditorStore.ts` | All files, tabs and console output (Zustand) |
+| `lib/socket.ts` | The one Socket.IO connection; writes incoming output to the store |
+| `hooks/useSocket.ts` | Run, stop and stdin |
+| `hooks/useNotebookKernel.ts` | Notebook kernel events |
+| `components/Workspace.tsx`, `MobileWorkspace.tsx` | File tree above and below 1024 px |
+| `components/CodeEditor.tsx` | Tabs and Monaco; switches to the notebook editor or file preview by file type |
+| `components/Console.tsx` | One console per executed file |
+| `components/AdminPage.tsx`, `components/admin/` | Admin dashboard, loaded on demand |
+
+Files are kept in the browser's IndexedDB, survive a page reload, and are cleared when a new browser tab is opened. Limits are 500 KB per file and 4 MB per workspace.
+
+## API
+
+### HTTP
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/health` | `{ status, uptime }`; used by the Compose health check |
+| `GET /health` | Status, version, environment and time. Not proxied by nginx |
+| `POST /api/run` | `{ language, files }` → `{ stdout, stderr, exitCode, executionTime }` |
+
+```bash
+curl -X POST http://localhost:3000/api/run -H 'Content-Type: application/json' \
+  -d '{"language":"python","files":[{"name":"main.py","path":"main.py","content":"print(1)","toBeExec":true}]}'
 ```
-Client                          Server
-  │                               │
-  ├─ "execute_code" ─────────────►│
-  │                          (queued)
-  │                               │ (processing)
-  │◄─ "output" (streaming) ───────┤
-  │◄─ "status" ─────────────────────┤
-  │◄─ "completion" ────────────────┤
-  │                               │
-```
 
-**Event Types**:
+Admin endpoints need the `X-Admin-Key` header and answer 401 without it.
 
-- `execute_code` - Request to execute code
-- `output` - Code output lines
-- `status` - Execution status updates
-- `completion` - Execution completed with metrics
-- `error` - Execution errors
+| Endpoint | Description |
+|---|---|
+| `GET /admin/stats` | Queue, containers, networks, clients and system load |
+| `GET /admin/pipeline-metrics` | Execution times by percentile and language |
+| `GET /admin/logs` | Log buffer; filter with `level`, `category`, `search`, `limit`, `sinceId` |
+| `GET /admin/metrics/today`, `/admin/metrics/:date` | Metrics for a day (`YYYY-MM-DD`), kept for 30 days |
+| `GET /admin/snapshots`, `/admin/history` | Snapshots taken each minute; recent requests |
+| `GET /admin/report/download` | A day's metrics as CSV |
+| `POST /admin/reset` | Reset metrics |
+| `POST /admin/run-load-test` | Start a load test |
+| `GET /admin/load-test-reports`, `GET` / `DELETE .../:id` | Saved load test reports |
 
-### 6. Network Management
+### Socket.IO events
 
-**Location**: `server/src/networkManager.ts`
+| Client → server | Payload |
+|---|---|
+| `run` | `{ sessionId, language, files }` |
+| `input` | Text for the running program's stdin |
+| `stop` | `{ sessionId }` |
+| `kernel:start` | `{ notebookId, language }` |
+| `kernel:execute` | `{ kernelId, cellId, code }` |
+| `kernel:interrupt`, `kernel:restart`, `kernel:shutdown` | `{ kernelId }` |
+| `loadtest:start`, `loadtest:stop` | `{ intensity, languages }`, `{ testId }` |
 
-**Container Networking**:
-
-- Each session gets isolated Docker network
-- Subnet allocation follows pattern `172.25.{session_id}.0/24`
-- Enables socket programming and multi-container communication
-- PostgreSQL containers accessible within same network
-
-**Network Features**:
-
-- Container-to-container communication
-- Network isolation between sessions
-- Automatic cleanup when session ends
-- **Mutex-based concurrent creation** to prevent race conditions during network setup
-- **Emergency cleanup procedures** to force-disconnect containers before network removal
-- **Thread-safe network creation** ensuring proper isolation in high-concurrency scenarios
-
-**Recent Enhancements (Feb 2026)**:
-
-- Added mutex locks for concurrent network creation operations
-- Implemented force-disconnect mechanism before network removal
-- Improved error handling for network cleanup edge cases
-- Enhanced resilience during high-load scenarios
-
-## Request Lifecycle
-
-### Code Execution Request
-
-1. **Client sends request**:
-
-   ```javascript
-   socket.emit("execute_code", {
-     files: [{ name: "main.py", content: "..." }],
-     language: "python",
-     mainFile: "main.py",
-   });
-   ```
-
-2. **Server queues task**:
-   - Validates input
-   - Creates QueuedTask with WebSocket priority
-   - Adds to execution queue
-
-3. **Queue processes task**:
-   - Sorts by priority and FIFO
-   - Executes when slot available
-   - Non-blocking execution
-
-4. **Execution engine**:
-   - Gets container from pool or creates new one
-   - Writes code files to container
-   - Executes in container environment
-   - Streams output via WebSocket
-
-5. **Client receives output**:
-   - Real-time output display
-   - Execution metrics (duration, status)
-   - Errors if any
-
-## Performance Characteristics
-
-### Timing
-
-- **First execution** (new container): ~1-2 seconds
-- **Subsequent execution** (reused container): ~200-400ms
-- **Queue processing**: ~10-50ms per task
-- **Output streaming**: Real-time (WebSocket)
-
-### Scalability
-
-- **Concurrent sessions**: Up to 50 concurrent (configurable)
-- **Queue capacity**: 200 pending tasks
-- **Container pools**: Per-language container reuse
-- **Worker threads**: Configurable (default: based on CPU cores)
-
-### Resource Management
-
-- Container TTL: 60 seconds
-- Auto cleanup: Unused containers
-- Memory limits: Per container
-- CPU limits: Per container
+| Server → client | Payload |
+|---|---|
+| `output` | `{ sessionId, type, data }`, where `type` is `stdout`, `stderr` or `system` |
+| `exit` | `{ sessionId, code, executionTime }`; `code` is -1 after `stop` |
+| `kernel:started`, `kernel:status`, `kernel:output`, `kernel:execution_started`, `kernel:cell_complete` | Kernel progress |
+| `kernel:interrupted`, `kernel:restarted`, `kernel:shutdown_complete`, `kernel:error` | Kernel results |
+| `loadtest:started`, `loadtest:progress`, `loadtest:complete`, `loadtest:error` | Load test progress |
 
 ## Configuration
 
-**Key Configuration Files**:
-
-- `server/.env` - Environment variables
-- `server/src/config.ts` - Configuration loading and defaults
-
-**Important Variables**:
-
-- `MAX_CONCURRENT_SESSIONS` - Concurrency limit (default: 50)
-- `QUEUE_TIMEOUT` - Task expiration time (default: 60s)
-- `CONTAINER_TTL` - Container reuse timeout (default: 60s)
-
-## Technology Stack
-
-### Frontend
-
-- **React** - UI framework
-- **TypeScript** - Type safety
-- **Vite** - Build tool
-- **Monaco Editor** - Code editor
-- **Socket.IO** - Real-time communication
-
-### Backend
-
-- **Node.js** - Runtime
-- **Express** - Web framework
-- **TypeScript** - Type safety
-- **Docker** - Container runtime
-- **Worker Threads** - Parallel execution
-- **Socket.IO** - WebSocket server
-
-### Execution
-
-- **Docker** - Container technology
-- **Language Runtimes** - Python, Node.js, Java, C++, PostgreSQL in containers
-
-## Error Handling
-
-### Client-Side Errors
-
-- Syntax errors in code
-- File not found errors
-- Execution timeouts
-
-### Server-Side Errors
-
-- Container creation failures
-- Resource exhaustion
-- Queue timeouts
-- Network isolation failures
-
-All errors are streamed to client via WebSocket with descriptive messages.
+Settings are environment variables. [server/.env.example](../server/.env.example) describes them and `server/src/config.ts` holds the defaults. The server refuses to start if a subnet pool is malformed, or if `NODE_ENV=production` and `ADMIN_KEY` is not set.
 
 ## Security
 
-### Isolation
+CodeRunner runs whatever code its users submit and needs access to the Docker socket, which is equivalent to root on the host. Treat it as a tool for a trusted network, such as a lab, and not as a public service.
 
-- Code runs in isolated Docker containers
-- Network isolation per session
-- Resource limits prevent DoS
-- No access to host system
+### What is in place
 
-### Protection
+- Code runs in containers with memory and CPU limits, as a non-root user except in SQL containers.
+- Sessions cannot connect to each other's containers, because each session has its own network.
+- File names may contain only letters, digits and `. _ - /`. Absolute paths and `..` are rejected. A run is limited to 50 files and 10 MB in total.
+- File names are quoted before they reach a shell.
+- Rate limits: 10 runs per 10 seconds per browser connection, and 30 `/api/run` requests per minute per IP address.
+- Admin endpoints require a key, sent only as a header.
+- A notebook kernel can be used only by the connection that started it.
 
-- Queue timeout prevents runaway tasks
-- Concurrency limits prevent resource exhaustion
-- Container TTL ensures cleanup
-- WebSocket authentication via session tokens
-### Authentication & Authorization
+### Known gaps
 
-- **Admin routes** require the `X-Admin-Key` header for validation.
-- In production, the key **must** be set via the `ADMIN_KEY` environment variable in your `docker-compose.yml` or shell environment.
-- Accessing `/admin` routes without a valid key will result in a 401 Unauthorized response.
-- The dashboard UI handles header injection automatically once the key is entered.
+- **There is no user authentication.** Anyone who can open the page can run code.
+- **Containers have outbound network access**, including to your LAN.
+- **Browser runs have no time limit.** `/api/run` gives up after 30 seconds. In both cases, and after Stop, only the output stream is closed: the program keeps running until its container is removed.
+- **Load tests can be started without the admin key** through the `loadtest:start` event.
+- **The `/api/run` limit is easy to avoid or share.** Requests with the header `x-load-test: true` skip it. Behind nginx, all clients count as one address.
 
-> [!IMPORTANT]
-> Change the default `development_key` before publishing. You can set this directly in the `docker-compose.yml` file under the `backend` service environment variables.
+## Possible future work
 
-### Input Validation & Sanitization
-
-- File validation on upload to prevent malicious files
-- File path sanitization to prevent directory traversal attacks
-- Content validation before code execution
-- Protection against injection attacks
-
-**Recent Enhancements (Feb 2026)**:
-
-- Migrated admin authentication from query parameters to secure header-based auth
-- Added comprehensive file validation and sanitization routines
-- Enhanced error messages for security-related failures
-
-## Monitoring & Metrics
-
-**Metrics Collected**:
-
-- Task completion time
-- Success/failure counts
-- Queue depth
-- Active containers
-- Container reuse rate
-- Network metrics
-- System metrics: CPU usage, memory consumption, uptime
-- Request latencies (with daily cap to prevent memory growth)
-
-**Metrics Interfaces**:
-
-```typescript
-interface SystemMetrics {
-  cpu: number; // CPU usage percentage
-  memory: number; // Memory usage in MB
-  uptime: number; // Uptime in seconds
-  timestamp: number; // Metric collection time
-}
-
-interface AdminMetrics {
-  requestCount: number;
-  requestLatencies: number[]; // Capped at daily limit
-  containerMetrics: ContainerMetrics;
-  networkMetrics: NetworkMetrics;
-  systemMetrics: SystemMetrics;
-}
-```
-
-**Endpoints**:
-
-- `GET /api/queue-stats` - Queue and execution metrics
-- `GET /api/admin/metrics` - System-wide metrics (requires X-Admin-Key header)
-
-**Recent Enhancements (Feb 2026)**:
-
-- Added SystemMetrics interface with CPU, memory, and uptime tracking
-- Added `/api/health` endpoint for readiness probes
-- Implemented resource history tracking for visual representation
-- Added latency cap to AdminMetricsService to prevent unbounded memory growth
-- Enhanced admin dashboard with real-time metrics visualization
-- Unified load testing with `autocannon` replacing legacy Java-based tools
-
-## Recent Improvements (February 2026)
-
-### Frontend Enhancements
-
-1. **Simplified Routing**: Removed HomePage and LabPage components for streamlined navigation
-   - Default route `/` now redirects to `/editor`
-   - Reduced component complexity and bundle size
-   - All routes now redirect to editor on unknown paths
-
-2. **Collapsible Sidebar**: Implemented togglable workspace sidebar
-   - Improves space utilization on small screens
-   - Shows collapsed icon indicator in minimized state
-   - Smooth transitions between states
-   - Maintains state across navigation
-
-3. **Enhanced Admin Dashboard**: Real-time system monitoring
-   - Live CPU and memory usage tracking
-   - System uptime monitoring
-   - Historical data visualization
-   - Improved layout with navigation sidebar
-
-### Backend Enhancements
-
-1. **Network Management Improvements**
-   - Mutex-based locking for concurrent network creation
-   - Emergency cleanup procedures for force-disconnecting containers
-   - Prevention of race conditions in high-concurrency scenarios
-   - Code readability improvements and whitespace cleanup
-
-2. **Security Hardening**
-   - Migrated admin route authentication from query parameters to `X-Admin-Key` header
-   - Added file validation and sanitization on upload
-   - Improved error handling for production environments
-   - Protected against injection and traversal attacks
-
-3. **Metrics & Monitoring**
-   - Added latency cap in AdminMetricsService to prevent memory growth
-   - SystemMetrics interface for OS-level metrics (CPU, memory, uptime)
-   - Enhanced request latency tracking with daily limits
-   - Graceful shutdown improvements for proper resource cleanup
-
-4. **Container Pool Management**
-   - Mutex-based concurrent access to container pools
-   - Enhanced SessionContainerPool with thread-safe operations
-   - Added resetMetrics functionality for metrics reset
-
-### Quality Assurance
-
-- Added comprehensive test suite for configuration validation
-- Network manager test coverage
-- Session container pool tests
-- Test runner functionality tests
-- File utilities comprehensive test coverage
-- Store mutations comprehensive test coverage
-- Clipboard blocker functionality tests
-
-## Future Enhancements
-
-- Multi-node deployment
-- Advanced scheduling algorithms
-- Container image caching
-- Distributed task queue
-- Advanced monitoring and alerting
+- Running on more than one Docker host
+- A distributed task queue
+- Monitoring and alerting outside the process

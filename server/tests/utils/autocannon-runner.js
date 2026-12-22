@@ -150,9 +150,10 @@ function processResults(result, program) {
  * @param {Object} programs - Selected programs (from program-selector)
  * @param {string} intensityLevel - 'light', 'moderate', or 'heavy'
  * @param {Function} onProgress - Progress callback
+ * @param {string} [serverUrl] - Server URL
  * @returns {Promise<Object>} Complete test results
  */
-async function runLoadTest(programs, intensityLevel = 'moderate', onProgress = null) {
+async function runLoadTest(programs, intensityLevel = 'moderate', onProgress = null, serverUrl = undefined) {
     const intensity = INTENSITY_PRESETS[intensityLevel];
     
     if (!intensity) {
@@ -186,7 +187,8 @@ async function runLoadTest(programs, intensityLevel = 'moderate', onProgress = n
             try {
                 results[language].simple = await runSingleTest(
                     langPrograms.simple,
-                    intensity
+                    intensity,
+                    serverUrl
                 );
                 console.log(`  ✓ Simple test completed`);
             } catch (error) {
@@ -213,7 +215,8 @@ async function runLoadTest(programs, intensityLevel = 'moderate', onProgress = n
             try {
                 results[language].complex = await runSingleTest(
                     langPrograms.complex,
-                    intensity
+                    intensity,
+                    serverUrl
                 );
                 console.log(`  ✓ Complex test completed`);
             } catch (error) {

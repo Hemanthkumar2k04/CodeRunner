@@ -28,7 +28,7 @@ This project adheres to a Code of Conduct that all contributors are expected to 
    ```
 3. **Add upstream remote**:
    ```bash
-   git remote add upstream https://github.com/ORIGINAL_OWNER/CodeRunner.git
+   git remote add upstream https://github.com/Hemanthkumar2k04/CodeRunner.git
    ```
 4. **Create a branch** for your changes:
    ```bash
@@ -39,7 +39,7 @@ This project adheres to a Code of Conduct that all contributors are expected to 
 
 ### Prerequisites
 
-- Node.js v18+
+- Node.js 20.19+ or 22.12+ (`.nvmrc` pins 24)
 - Docker (for runtime containers)
 - npm
 
@@ -48,7 +48,8 @@ This project adheres to a Code of Conduct that all contributors are expected to 
 1. **Run the setup script:**
 
    ```bash
-   ./setup.sh
+   ./setup.sh                 # Linux / macOS
+   .\scripts\setup.ps1        # Windows (PowerShell)
    ```
 
    This will build all Docker runtime images and install dependencies.
@@ -111,7 +112,7 @@ We welcome code contributions! Here are areas where you can help:
 
    ```bash
    git fetch upstream
-   git rebase upstream/main
+   git rebase upstream/master
    ```
 
 2. **Make your changes** in your feature branch:
@@ -123,7 +124,8 @@ We welcome code contributions! Here are areas where you can help:
 3. **Test your changes**:
 
    ```bash
-   ./run-tests.sh
+   ./scripts/run-tests.sh
+   cd client && npm run lint && npm run build
    ```
 
 4. **Commit your changes** following the [commit message guidelines](#commit-message-guidelines):
@@ -143,7 +145,7 @@ We welcome code contributions! Here are areas where you can help:
    - Use a clear and descriptive title
    - Fill out the PR template completely
    - Link related issues
-   - Ensure all CI checks pass
+   - Confirm the checks above pass locally (there is no CI)
    - Request review from maintainers
 
 ### PR Review Process
@@ -158,7 +160,7 @@ We welcome code contributions! Here are areas where you can help:
 ### TypeScript/JavaScript
 
 - Use TypeScript for type safety
-- Follow existing code style (we use ESLint)
+- Follow existing code style (ESLint in `client/`; type checking with `npx tsc --noEmit` in `server/`)
 - Use meaningful variable and function names
 - Add comments for complex logic
 - Keep functions small and focused
@@ -183,7 +185,7 @@ const exec = async (c: string, l: string) => {
 ### File Organization
 
 - Place components in `client/src/components/`
-- Place utilities in respective `lib/` or `utils/` directories
+- Place client utilities in `client/src/lib/` and server modules in `server/src/`
 - Add tests next to the files they test with `.test.ts` or `.test.tsx` extension
 - Update documentation when adding new features
 
@@ -196,7 +198,7 @@ All contributions should include appropriate tests:
 ```bash
 cd client
 npm run test:run      # Run tests once
-npm run test:watch    # Watch mode
+npm test              # Watch mode
 npm run test:coverage # Coverage report
 ```
 
@@ -208,16 +210,19 @@ npm test              # Run all tests
 npm test -- --coverage # With coverage
 ```
 
-### Integration Tests
+### Both Suites
 
 ```bash
-./run-tests.sh        # Run all tests including integration
+./scripts/run-tests.sh
 ```
+
+See the [testing guide](docs/testing.md) for running single tests and load tests.
 
 ### Writing Tests
 
 - Write unit tests for all new functions
-- Add integration tests for new endpoints
+- Import the code under test. The existing client tests exercise copies of the logic, so don't use them as a template
+- Add tests for new endpoints
 - Ensure test coverage remains high
 - Test edge cases and error scenarios
 

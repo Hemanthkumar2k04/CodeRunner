@@ -35,7 +35,7 @@ If applicable, add screenshots to help explain your problem.
 
 - **OS**: [e.g., Ubuntu 22.04, Windows 11, macOS 13]
 - **Browser**: [e.g., Chrome 120, Firefox 121]
-- **Node.js Version**: [e.g., 18.17.0]
+- **Node.js Version**: [e.g., 24.0.0]
 - **Docker Version**: [e.g., 24.0.6]
 - **CodeRunner Version**: [e.g., commit hash or tag]
 

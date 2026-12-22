@@ -72,11 +72,11 @@ if ($Help) {
     exit 0
 }
 
-# Script directory
-$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+# Repository root (this script lives in scripts/)
+$RootDir = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 
 # Load environment variables from .env file if it exists
-$EnvFile = Join-Path $ScriptDir "server\.env"
+$EnvFile = Join-Path $RootDir "server\.env"
 if (Test-Path $EnvFile) {
     Write-Info "Loading environment variables from server\.env"
     Get-Content $EnvFile | ForEach-Object {
@@ -108,15 +108,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw }
     
     $nodeMajor = [int]($nodeVersion -replace 'v(\d+)\..*', '$1')
-    if ($nodeMajor -lt 18) {
-        Write-Error "Node.js v18+ required (found $nodeVersion)"
+    if ($nodeMajor -lt 20) {
+        Write-Error "Node.js 20.19+ or 22.12+ required (found $nodeVersion)"
         Write-Host "  Install from: https://nodejs.org/" -ForegroundColor Yellow
         exit 1
     }
     Write-Success "Node.js $nodeVersion"
 } catch {
     Write-Error "Node.js is not installed"
-    Write-Host "  Install from: https://nodejs.org/ (v18+ required)" -ForegroundColor Yellow
+    Write-Host "  Install from: https://nodejs.org/ (20.19+ or 22.12+ required)" -ForegroundColor Yellow
     exit 1
 }
 
@@ -165,7 +165,7 @@ if (-not $SkipDeps) {
     Write-Info "Step 2/3: Installing dependencies..."
     
     # Server Dependencies
-    $ServerDir = Join-Path $ScriptDir "server"
+    $ServerDir = Join-Path $RootDir "server"
     if (Test-Path $ServerDir) {
         Write-Info "Installing server dependencies..."
         Push-Location $ServerDir
@@ -182,7 +182,7 @@ if (-not $SkipDeps) {
     }
     
     # Client Dependencies
-    $ClientDir = Join-Path $ScriptDir "client"
+    $ClientDir = Join-Path $RootDir "client"
     if (Test-Path $ClientDir) {
         Write-Info "Installing client dependencies..."
         Push-Location $ClientDir
@@ -209,7 +209,7 @@ if (-not $SkipDocker) {
     Write-Host ""
     Write-Info "Step 3/3: Building runtime images..."
     
-    $RuntimesDir = Join-Path $ScriptDir "runtimes"
+    $RuntimesDir = Join-Path $RootDir "runtimes"
     if (Test-Path $RuntimesDir) {
         $runtimes = Get-ChildItem -Path $RuntimesDir -Directory
         

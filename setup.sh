@@ -43,7 +43,7 @@ while [[ $# -gt 0 ]]; do
         -h|--help)
             echo "CodeRunner Setup Script"
             echo ""
-            echo "Usage: ./scripts/setup.sh [options]"
+            echo "Usage: ./setup.sh [options]"
             echo ""
             echo "Modes:"
             echo "  (default)        Local development setup"
@@ -85,12 +85,12 @@ check_docker() {
 
 check_node() {
     if ! command -v node &> /dev/null; then
-        log_error "Node.js is not installed (v18+ required)"
+        log_error "Node.js is not installed (20.19+ or 22.12+ required)"
         exit 1
     fi
     local ver=$(node -v | cut -d'v' -f2 | cut -d'.' -f1)
-    if [ "$ver" -lt 18 ]; then
-        log_error "Node.js v18+ required (found v$ver)"
+    if [ "$ver" -lt 20 ]; then
+        log_error "Node.js 20.19+ or 22.12+ required (found v$ver)"
         exit 1
     fi
     log_success "Node.js $(node -v)"
@@ -128,8 +128,10 @@ if [ "$MODE" = "docker" ]; then
     echo "║        Setup Complete!                 ║"
     echo "╚════════════════════════════════════════╝"
     printf "${NC}\n"
-    echo "Application running at: http://localhost:8080"
-    echo "Admin dashboard:        http://localhost:8080/admin"
+    echo "Application running at: http://localhost:3101"
+    echo ""
+    echo "On first start the language images build in the background."
+    echo "Check which are ready:  docker images \"*-runtime\""
     echo ""
     echo "Commands:"
     echo "  docker compose logs -f      Follow logs"

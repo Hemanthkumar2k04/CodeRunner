@@ -42,7 +42,8 @@ const docker = new Docker({ socketPath: resolveDockerSocket() });
 export interface CreateContainerOptions {
   image: string;
   labels: Record<string, string>;
-  networkName?: string;
+  /** The only network the container joins. Required: without it Docker uses the shared default bridge. */
+  networkName: string;
   memory: string;
   cpus: string;
   env?: string[];
@@ -50,8 +51,8 @@ export interface CreateContainerOptions {
 }
 
 /**
- * Create and start a container, returning its full ID.
- * Equivalent to `docker run -d --label ... --network ... --memory ... --cpus ... <image> [cmd]`
+ * Create a container without starting it, returning its full ID.
+ * Equivalent to `docker create --label ... --network ... --memory ... --cpus ... <image> [cmd]`
  */
 export async function createContainer(opts: CreateContainerOptions): Promise<string> {
   const memoryBytes = parseMemoryString(opts.memory);
@@ -67,8 +68,7 @@ export async function createContainer(opts: CreateContainerOptions): Promise<str
     HostConfig: {
       Memory: memoryBytes,
       NanoCpus: nanoCpus,
-      // If network is omitted, Docker puts it on the default bridge initially
-      ...(opts.networkName ? { NetworkMode: opts.networkName } : {}),
+      NetworkMode: opts.networkName,
     },
     WorkingDir: '/app',
   });
@@ -399,27 +399,6 @@ export async function listNetworks(namePrefix: string): Promise<string[]> {
     filters: { name: [namePrefix] },
   });
   return networks.map((n) => n.Name);
-}
-
-/**
- * Force-disconnect all containers from a network.
- */
-export async function disconnectAllFromNetwork(networkName: string): Promise<void> {
-  try {
-    const network = docker.getNetwork(networkName);
-    const info = await network.inspect();
-    const containerIds = Object.keys(info.Containers ?? {});
-
-    await Promise.allSettled(
-      containerIds.map((id) =>
-        network.disconnect({ Container: id, Force: true }).catch(() => {
-          // Container may already be gone
-        }),
-      ),
-    );
-  } catch {
-    // Network may not exist
-  }
 }
 
 /**

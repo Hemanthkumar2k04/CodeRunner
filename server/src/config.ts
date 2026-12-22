@@ -129,6 +129,17 @@ export function validateConfig(): void {
     throw new Error('No runtime images configured');
   }
 
+  const poolBases = config.network.subnetPools.map((pool) => pool.base);
+  for (const base of poolBases) {
+    const octets = base.split('.');
+    if (octets.length !== 2 || !octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) <= 255)) {
+      throw new Error(`Invalid Docker subnet pool: "${base}". Use the first two octets only, e.g. DOCKER_SUBNET_POOL1=10.210`);
+    }
+  }
+  if (new Set(poolBases).size !== poolBases.length) {
+    throw new Error(`DOCKER_SUBNET_POOL1 and DOCKER_SUBNET_POOL2 must be different (both are "${poolBases[0]}")`);
+  }
+
   const totalSubnetCapacity = config.network.subnetPools.reduce((sum, pool) => sum + pool.capacity, 0);
   logger.info('Config', `Network capacity: ${totalSubnetCapacity} concurrent sessions`);
 }

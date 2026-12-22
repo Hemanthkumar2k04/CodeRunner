@@ -4,7 +4,7 @@ import { useEditorStore } from '@/stores/useEditorStore';
 // Dynamically determine server URL:
 // 1. Use VITE_SERVER_URL env var if set
 // 2. When accessed via port 3000 directly (local dev), connect to that same origin
-// 3. Otherwise (behind Nginx at port 8080+), connect to the same origin — Nginx proxies /socket.io/
+// 3. Otherwise (behind Nginx), connect to the same origin — Nginx proxies /socket.io/
 const getServerUrl = (): string => {
   if (import.meta.env.VITE_SERVER_URL) {
     return import.meta.env.VITE_SERVER_URL;

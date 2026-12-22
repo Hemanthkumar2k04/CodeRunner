@@ -1,6 +1,6 @@
 # Performance Metrics
 
-Historical benchmarks captured during initial system validation.
+Benchmarks from March 2026, measured with `server/tests/performance.test.ts`. They show the order of magnitude to expect on a laptop, not current results. To measure your own machine, see [Benchmark](testing.md#benchmark).
 
 ## Hardware Specifications
 Hardware - 1:
@@ -9,7 +9,7 @@ RAM - 4.9 GB usable / 15.3 GB total
 
 ## Execution Times
 
-*Captured using `autocannon` load tester with warm container reuse enabled.*
+One request at a time through `POST /api/run`, after one warm-up request per language. Each request starts a new container, so the times include container creation and, for SQL, starting PostgreSQL. Runs from the browser reuse containers and are faster after the first one.
 
 | Language | Simple Execution | Complex Execution |
 | :--- | :--- | :--- |

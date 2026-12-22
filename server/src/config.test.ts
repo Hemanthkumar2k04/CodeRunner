@@ -74,6 +74,29 @@ describe('config', () => {
         it('should not throw for valid configuration', () => {
             expect(() => validateConfig()).not.toThrow();
         });
+
+        describe('subnet pools', () => {
+            const originalEnv = process.env;
+            afterEach(() => { process.env = originalEnv; });
+
+            const validateWithPools = (pool1: string, pool2: string) => {
+                process.env = { ...originalEnv, DOCKER_SUBNET_POOL1: pool1, DOCKER_SUBNET_POOL2: pool2 };
+                jest.resetModules();
+                return () => require('./config').validateConfig();
+            };
+
+            it('should accept custom pools', () => {
+                expect(validateWithPools('10.210', '10.211.')).not.toThrow();
+            });
+
+            it.each(['10.210.0.0/16', '10', '10.300', 'abc.def'])('should reject malformed pool %s', (pool) => {
+                expect(validateWithPools(pool, '10.211')).toThrow('Invalid Docker subnet pool');
+            });
+
+            it('should reject identical pools', () => {
+                expect(validateWithPools('10.210', '10.210')).toThrow('must be different');
+            });
+        });
     });
 
     describe('getRuntimeConfig', () => {
