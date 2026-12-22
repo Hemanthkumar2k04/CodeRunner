@@ -16,6 +16,23 @@ pub struct SourceFile {
     pub to_be_exec: bool,
 }
 
+impl SourceFile {
+    pub fn name(&self) -> &str {
+        &self.path[self.folder().len()..]
+    }
+
+    /// Everything up to the name: `a/b/` for `a/b/c.py`, and nothing for `c.py`.
+    pub fn folder(&self) -> &str {
+        &self.path[..self.path.rfind('/').map_or(0, |slash| slash + 1)]
+    }
+
+    pub fn extension(&self) -> &str {
+        self.name()
+            .rsplit_once('.')
+            .map_or("", |(_, extension)| extension)
+    }
+}
+
 /// Check the files before they go anywhere near a container.
 /// The error is shown to the user as it is.
 pub fn validate(files: &[SourceFile]) -> Result<(), String> {
@@ -108,6 +125,16 @@ mod tests {
         let half = "x".repeat(MAX_TOTAL_BYTES / 2);
         assert!(validate(&[file("a", &half), file("b", &half)]).is_ok());
         assert!(validate(&[file("a", &half), file("b", &half), file("c", "x")]).is_err());
+    }
+
+    #[test]
+    fn splits_paths() {
+        let parts = |path| {
+            let file = file(path, "");
+            [file.folder(), file.name(), file.extension()].map(str::to_owned)
+        };
+        assert_eq!(parts("a/b.c/d.tar.gz"), ["a/b.c/", "d.tar.gz", "gz"]);
+        assert_eq!(parts("Makefile"), ["", "Makefile", ""]);
     }
 
     #[test]

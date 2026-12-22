@@ -1,6 +1,6 @@
 //! Everything the server asks of Docker.
 
-use std::{collections::HashMap, pin::Pin, time::Duration};
+use std::{collections::HashMap, pin::Pin, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
 use bollard::{
@@ -8,21 +8,20 @@ use bollard::{
     container::LogOutput,
     errors::Error as ApiError,
     exec::{CreateExecOptions, StartExecOptions, StartExecResults},
-    models::{ContainerCreateBody, HostConfig, NetworkCreateRequest},
+    models::{ContainerCreateBody, HostConfig, Ipam, IpamConfig, NetworkCreateRequest},
     query_parameters::{
-        ListContainersOptionsBuilder, ListNetworksOptionsBuilder, RemoveContainerOptionsBuilder,
-        UploadToContainerOptionsBuilder,
+        InspectImageOptions, ListContainersOptionsBuilder, ListNetworksOptionsBuilder,
+        RemoveContainerOptionsBuilder, UploadToContainerOptionsBuilder,
     },
 };
 use futures_util::{Stream, StreamExt, future::join_all};
 use tokio::{io::AsyncWrite, time::timeout};
 
-use crate::{config::Config, files::SourceFile};
+use crate::{config::Config, files::SourceFile, language::Language, subnets::Subnets};
 
-/// Marks what belongs to this server. The Node server uses other names, so the
-/// two can run on one machine without deleting each other's containers.
-const LABEL: &str = "coderunner.server=rust";
-const NETWORK_PREFIX: &str = "coderunner-rust-";
+/// Marks what belongs to this server, together with its port. That way several
+/// servers can run on one machine without deleting each other's containers.
+const LABEL: &str = "coderunner.server";
 
 const WORK_DIR: &str = "/app";
 
@@ -31,14 +30,25 @@ const WORK_DIR: &str = "/app";
 const IDLE: &str = "while :; do sleep 86400; done";
 
 /// Kills every process except the first one, then deletes the files of the last run.
+/// In a database container the first one is the database, which recovers by itself and
+/// keeps its tables.
 const RESET: &str = "kill -9 -1; find /app /tmp -mindepth 1 -delete";
 const RESET_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Threads and processes per container, so a fork bomb cannot take the host down.
 const MAX_PROCESSES: i64 = 256;
 
+/// How many subnets to try before giving up on creating a network.
+const SUBNET_ATTEMPTS: usize = 50;
+
 #[derive(Clone)]
-pub struct Docker(Api);
+pub struct Docker {
+    api: Api,
+    /// The value of the label, and the start of the name of each network.
+    owner: String,
+    config: Arc<Config>,
+    subnets: Arc<Subnets>,
+}
 
 /// A program running in a container.
 pub struct Program {
@@ -47,53 +57,99 @@ pub struct Program {
     pub input: Pin<Box<dyn AsyncWrite + Send>>,
 }
 
-fn labels() -> HashMap<String, String> {
-    let (key, value) = LABEL.split_once('=').expect("LABEL is key=value");
-    HashMap::from([(key.to_owned(), value.to_owned())])
-}
-
 fn strings(values: &[&str]) -> Option<Vec<String>> {
     Some(values.iter().map(|value| (*value).to_owned()).collect())
 }
 
 impl Docker {
-    pub async fn connect() -> Result<Self> {
+    pub async fn connect(config: Arc<Config>) -> Result<Self> {
         let api = Api::connect_with_current_context().or_else(|_| Api::connect_with_defaults())?;
         api.ping()
             .await
             .context("cannot reach Docker; is it running, and may this user access it?")?;
-        Ok(Self(api))
+        // Any starting point will do, as long as two servers do not share it.
+        let start = std::process::id() as usize;
+        Ok(Self {
+            api,
+            owner: format!("rust-{}", config.port),
+            subnets: Arc::new(Subnets::new(config.subnet_pools, start)?),
+            config,
+        })
+    }
+
+    fn labels(&self) -> Option<HashMap<String, String>> {
+        Some(HashMap::from([(LABEL.to_owned(), self.owner.clone())]))
+    }
+
+    /// The languages whose image has not been built.
+    pub async fn missing_images(&self) -> Vec<&str> {
+        let images = Language::ALL.map(|language| self.config.runtime(language).image.as_str());
+        let mut missing = Vec::new();
+        for image in images {
+            if self
+                .api
+                .inspect_image(image, None::<InspectImageOptions>)
+                .await
+                .is_err()
+            {
+                missing.push(image);
+            }
+        }
+        missing
     }
 
     /// Create the network that a session's containers share with each other only.
     pub async fn create_network(&self, session: &str) -> Result<String> {
-        let name = format!("{NETWORK_PREFIX}{session}");
-        let request = NetworkCreateRequest {
-            name: name.clone(),
-            driver: Some("bridge".to_owned()),
-            labels: Some(labels()),
-            ..Default::default()
-        };
-        self.0
-            .create_network(request)
-            .await
-            .context("creating the network")?;
-        Ok(name)
+        let name = format!("coderunner-{}-{session}", self.owner);
+        for _ in 0..SUBNET_ATTEMPTS {
+            let subnet = self.subnets.take(&name).context("all subnets are in use")?;
+            let request = NetworkCreateRequest {
+                name: name.clone(),
+                driver: Some("bridge".to_owned()),
+                labels: self.labels(),
+                ipam: Some(Ipam {
+                    config: Some(vec![IpamConfig {
+                        subnet: Some(subnet),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            match self.api.create_network(request).await {
+                Ok(_) => return Ok(name),
+                Err(error) => {
+                    self.subnets.give_back(&name);
+                    // Something else on this machine uses the addresses.
+                    if !error.to_string().contains("overlap") {
+                        return Err(error).context("creating the network");
+                    }
+                }
+            }
+        }
+        bail!("creating the network: other networks use all the subnets that were tried")
     }
 
     /// Create and start a container. The network is set at creation: connecting it
     /// afterwards would leave the container on Docker's shared default bridge as well.
-    pub async fn create_container(&self, network: &str, config: &Config) -> Result<String> {
+    pub async fn create_container(&self, network: &str, language: Language) -> Result<String> {
+        let runtime = self.config.runtime(language);
+        let (entrypoint, user) = match language {
+            // The image starts the database, and does not need root for it.
+            Language::Sql => (None, Some("postgres".to_owned())),
+            _ => (strings(&["/bin/sh", "-c", IDLE]), None),
+        };
         let body = ContainerCreateBody {
-            image: Some(config.python_image.clone()),
-            entrypoint: strings(&["/bin/sh", "-c", IDLE]),
+            image: Some(runtime.image.clone()),
+            entrypoint,
+            user,
             working_dir: Some(WORK_DIR.to_owned()),
-            labels: Some(labels()),
+            labels: self.labels(),
             host_config: Some(HostConfig {
                 network_mode: Some(network.to_owned()),
-                memory: Some(config.memory),
-                memory_swap: Some(config.memory), // the same value means no swap
-                nano_cpus: Some(config.nano_cpus),
+                memory: Some(runtime.memory),
+                memory_swap: Some(runtime.memory), // the same value means no swap
+                nano_cpus: Some(self.config.nano_cpus),
                 pids_limit: Some(MAX_PROCESSES),
                 security_opt: strings(&["no-new-privileges"]),
                 ..Default::default()
@@ -101,12 +157,12 @@ impl Docker {
             ..Default::default()
         };
         let id = self
-            .0
+            .api
             .create_container(None, body)
             .await
             .context("creating the container")?
             .id;
-        if let Err(error) = self.0.start_container(&id, None).await {
+        if let Err(error) = self.api.start_container(&id, None).await {
             self.remove_container(&id).await;
             return Err(error).context("starting the container");
         }
@@ -116,7 +172,7 @@ impl Docker {
     pub async fn upload(&self, container: &str, files: &[SourceFile]) -> Result<()> {
         let options = UploadToContainerOptionsBuilder::default().path("/").build();
         let archive = archive(files)?.into();
-        self.0
+        self.api
             .upload_to_container(container, Some(options), body_full(archive))
             .await
             .context("copying the files into the container")
@@ -138,13 +194,13 @@ impl Docker {
             ..Default::default()
         };
         let exec_id = self
-            .0
+            .api
             .create_exec(container, options)
             .await
             .context("preparing the program")?
             .id;
         let started = self
-            .0
+            .api
             .start_exec(&exec_id, Some(StartExecOptions::default()))
             .await;
         match started.context("starting the program")? {
@@ -161,7 +217,7 @@ impl Docker {
     pub async fn exit_code(&self, exec_id: &str) -> Result<i64> {
         // Docker can report the end of the output just before the exit code.
         for _ in 0..50 {
-            let state = self.0.inspect_exec(exec_id).await?;
+            let state = self.api.inspect_exec(exec_id).await?;
             if let (Some(false), Some(code)) = (state.running, state.exit_code) {
                 return Ok(code);
             }
@@ -196,22 +252,26 @@ impl Docker {
         log_failure(
             "container",
             container,
-            self.0.remove_container(container, Some(options)).await,
+            self.api.remove_container(container, Some(options)).await,
         );
     }
 
     pub async fn remove_network(&self, network: &str) {
-        log_failure("network", network, self.0.remove_network(network).await);
+        let result = self.api.remove_network(network).await;
+        if log_failure("network", network, result) {
+            self.subnets.give_back(network);
+        }
     }
 
     /// Remove every container and network of this server, whoever they belong to.
     pub async fn remove_everything(&self) -> Result<()> {
-        let filters = HashMap::from([("label", vec![LABEL])]);
+        let label = format!("{LABEL}={}", self.owner);
+        let filters = HashMap::from([("label", vec![label])]);
         let options = ListContainersOptionsBuilder::default()
             .all(true)
             .filters(&filters)
             .build();
-        let containers = self.0.list_containers(Some(options)).await?;
+        let containers = self.api.list_containers(Some(options)).await?;
         let ids: Vec<_> = containers
             .into_iter()
             .filter_map(|container| container.id)
@@ -221,7 +281,7 @@ impl Docker {
         let options = ListNetworksOptionsBuilder::default()
             .filters(&filters)
             .build();
-        let networks = self.0.list_networks(Some(options)).await?;
+        let networks = self.api.list_networks(Some(options)).await?;
         let names: Vec<_> = networks
             .into_iter()
             .filter_map(|network| network.name)
@@ -231,13 +291,17 @@ impl Docker {
     }
 }
 
-fn log_failure(kind: &str, name: &str, result: Result<(), ApiError>) {
+/// Whether something is gone, be it now or already before.
+fn log_failure(kind: &str, name: &str, result: Result<(), ApiError>) -> bool {
     match result {
         Ok(())
         | Err(ApiError::DockerResponseServerError {
             status_code: 404, ..
-        }) => {}
-        Err(error) => tracing::error!("could not remove {kind} {name}: {error}"),
+        }) => true,
+        Err(error) => {
+            tracing::error!("could not remove {kind} {name}: {error}");
+            false
+        }
     }
 }
 

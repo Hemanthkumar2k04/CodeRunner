@@ -1,67 +1,71 @@
 //! The CodeRunner server. See README.md for what it can do so far.
 
+mod api;
 mod config;
 mod docker;
 mod files;
+mod language;
+mod queue;
+mod rate;
 mod runner;
+mod server;
 mod session;
 mod socket;
+mod subnets;
 
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
+    net::SocketAddr,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
 use axum::{
     Json, Router,
+    extract::DefaultBodyLimit,
     http::{HeaderValue, header, request::Parts},
-    routing::get,
+    routing::{get, post},
 };
-use futures_util::future::join_all;
 use socketioxide::{SocketIo, extract::SocketRef};
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
     time::timeout,
 };
-use tower_http::cors::{Any, CorsLayer};
+use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
-use crate::{
-    config::Config,
-    docker::Docker,
-    session::{Session, lock},
-};
+use crate::{config::Config, docker::Docker, server::Server};
 
 /// Room for the largest allowed run request, including JSON escapes.
 const MAX_MESSAGE_BYTES: usize = 2 * files::MAX_TOTAL_BYTES;
 
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
-
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt().init();
     let config = Arc::new(Config::from_env()?);
-    let docker = Docker::connect().await?;
+    let docker = Docker::connect(config.clone()).await?;
     // Left over if the server was killed.
     docker
         .remove_everything()
         .await
         .context("removing old containers")?;
+    for image in docker.missing_images().await {
+        tracing::warn!("the image {image} has not been built, see README.md");
+    }
+    let port = config.port;
+    let server = Arc::new(Server::new(config, docker));
 
-    let sessions = Sessions::default();
     let (socket_layer, io) = SocketIo::builder()
         .max_payload(MAX_MESSAGE_BYTES as u64)
         .ws_max_message_size(MAX_MESSAGE_BYTES)
         .ws_max_frame_size(MAX_MESSAGE_BYTES)
         .build_layer();
     let on_connect = {
-        let (docker, config, sessions) = (docker.clone(), config.clone(), sessions.clone());
+        let server = server.clone();
         move |socket: SocketRef| {
-            connect(&socket, &docker, &config, &sessions);
+            socket::connect(&socket, &server);
             async {}
         }
     };
@@ -73,50 +77,33 @@ async fn main() -> Result<()> {
     };
     let app = Router::new()
         .route("/api/health", get(health))
+        .route("/api/run", post(api::run))
+        .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES))
+        .with_state(server.clone())
         .layer(socket_layer)
         .layer(
             CorsLayer::new()
                 .allow_methods(Any)
                 .allow_headers(Any)
-                .allow_origin(tower_http::cors::AllowOrigin::predicate(is_same_host)),
-        );
+                .allow_origin(AllowOrigin::predicate(is_same_host)),
+        )
+        .into_make_service_with_connect_info::<SocketAddr>();
 
-    let listener = TcpListener::bind(("0.0.0.0", config.port))
+    let listener = TcpListener::bind(("0.0.0.0", port))
         .await
-        .with_context(|| format!("cannot listen on port {}", config.port))?;
-    tracing::info!("listening on http://localhost:{}", config.port);
+        .with_context(|| format!("cannot listen on port {port}"))?;
+    tracing::info!("listening on http://localhost:{port}");
     tokio::select! {
         result = async { axum::serve(listener, app).await } => result?,
+        () = server.remove_unused() => {}
         result = shutdown_requested() => result?,
     }
 
     tracing::info!("shutting down");
-    let open: Vec<_> = lock(&sessions).values().cloned().collect();
-    if timeout(
-        SHUTDOWN_TIMEOUT,
-        join_all(open.iter().map(|session| session.close())),
-    )
-    .await
-    .is_err()
-    {
+    if timeout(SHUTDOWN_TIMEOUT, server.close_all()).await.is_err() {
         tracing::warn!("some sessions did not close in time");
     }
-    docker.remove_everything().await
-}
-
-fn connect(socket: &SocketRef, docker: &Docker, config: &Arc<Config>, sessions: &Sessions) {
-    let id = socket.id.to_string();
-    tracing::info!("connected: {id}");
-    let session = Arc::new(Session::new(id.clone(), docker.clone(), config.clone()));
-    lock(sessions).insert(id.clone(), session.clone());
-    socket::listen(socket, &session);
-
-    let sessions = sessions.clone();
-    socket.on_disconnect(move || async move {
-        session.close().await;
-        lock(&sessions).remove(&id);
-        tracing::info!("disconnected: {id}");
-    });
+    server.docker.remove_everything().await
 }
 
 /// Whether a page comes from this machine, on whichever port. The development

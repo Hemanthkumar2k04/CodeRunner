@@ -6,7 +6,11 @@
 use anyhow::Result;
 use bollard::container::LogOutput;
 use futures_util::StreamExt;
-use tokio::{io::AsyncWriteExt, sync::mpsc, time::sleep};
+use tokio::{
+    io::AsyncWriteExt,
+    sync::{Notify, mpsc},
+    time::{sleep, timeout},
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -18,9 +22,11 @@ use crate::{
 pub enum Source {
     Stdout,
     Stderr,
+    /// Not the program, but a note from the server.
+    System,
 }
 
-/// A piece of a program's output.
+/// A piece of output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Chunk {
     pub source: Source,
@@ -34,13 +40,15 @@ pub enum End {
     Exited(i64),
     Stopped,
     TimedOut,
+    /// Nothing was typed or printed for too long.
+    Idle,
     TooMuchOutput,
 }
 
 pub async fn run(
     docker: &Docker,
     container: &str,
-    command: &[&str],
+    command: &[String],
     limits: Limits,
     stop: &CancellationToken,
     mut input: mpsc::Receiver<String>,
@@ -49,7 +57,8 @@ pub async fn run(
     if stop.is_cancelled() {
         return Ok(End::Stopped);
     }
-    let mut program = docker.start(container, command).await?;
+    let command: Vec<_> = command.iter().map(String::as_str).collect();
+    let mut program = docker.start(container, &command).await?;
 
     let end = {
         let Program {
@@ -57,6 +66,9 @@ pub async fn run(
             input: program_input,
             ..
         } = &mut program;
+
+        let activity = Notify::new();
+        let idle = async { while timeout(limits.idle, activity.notified()).await.is_ok() {} };
 
         // `None` once the program has closed its output, which it does by exiting.
         let forward_output = async {
@@ -67,6 +79,7 @@ pub async fn run(
                     LogOutput::StdErr { message } => (Source::Stderr, &mut stderr, message),
                     log => (Source::Stdout, &mut stdout, log.into_bytes()),
                 };
+                activity.notify_one();
                 total += bytes.len();
                 // Waits while the reader is behind, which in turn slows the program down.
                 let _ = output
@@ -83,6 +96,7 @@ pub async fn run(
         };
         let forward_input = async {
             while let Some(text) = input.recv().await {
+                activity.notify_one();
                 let written = async {
                     program_input.write_all(text.as_bytes()).await?;
                     program_input.flush().await
@@ -91,6 +105,7 @@ pub async fn run(
                     break; // the program no longer reads its input
                 }
             }
+            let _ = program_input.shutdown().await; // tells the program that this was all
             std::future::pending::<()>().await
         };
 
@@ -99,6 +114,7 @@ pub async fn run(
             () = forward_input => unreachable!("forward_input never finishes"),
             () = stop.cancelled() => Some(End::Stopped),
             () = sleep(limits.time) => Some(End::TimedOut),
+            () = idle => Some(End::Idle),
         }
     };
 

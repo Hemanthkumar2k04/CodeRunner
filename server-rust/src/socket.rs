@@ -18,8 +18,11 @@ use tokio::{
 };
 
 use crate::{
+    files::SourceFile,
+    language::Job,
     runner::{Chunk, Source},
-    session::{RegisteredRun, RunRequest, Session},
+    server::Server,
+    session::{RegisteredRun, Session, Visitor},
 };
 
 /// Output is sent in batches: at most this often, unless a batch grows large.
@@ -39,7 +42,9 @@ struct Output<'a> {
 struct Exit<'a> {
     session_id: &'a str,
     code: i64,
-    execution_time: u64,
+    /// `None` if the program never started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_time: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -56,31 +61,48 @@ struct Stop {
     session_id: String,
 }
 
-pub fn listen(socket: &SocketRef, session: &Arc<Session>) {
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Run {
+    /// Chosen by the client for each run. Not to be confused with a `Session`.
+    session_id: String,
+    language: String,
+    files: Vec<SourceFile>,
+}
+
+pub fn connect(socket: &SocketRef, server: &Arc<Server>) {
+    let id = socket.id.to_string();
+    tracing::info!("connected: {id}");
+    let session = server.open(id, Visitor::Browser);
+    listen(socket, &session);
+
+    let server = server.clone();
+    socket.on_disconnect(move || async move {
+        server.close(&session).await;
+        tracing::info!("disconnected: {}", session.id());
+    });
+}
+
+fn listen(socket: &SocketRef, session: &Arc<Session>) {
     let on_run = {
         let session = session.clone();
         move |socket: SocketRef, TryData::<Value>(data)| {
             let data = data.unwrap_or_default();
             let run_id = data["sessionId"].as_str().map(str::to_owned);
-            let request = serde_json::from_value::<RunRequest>(data);
-            let run = request.map(|request| session.register(request));
+            let run = serde_json::from_value::<Run>(data).map(|run| prepare(&session, run));
             async move {
                 match run {
-                    Ok(Some(run)) => execute(&socket, &session, run).await,
-                    Ok(None) => {} // the session is closing, so nobody waits for a result
+                    Ok((run_id, Ok(run))) => execute(&socket, &session, &run_id, run).await,
+                    Ok((run_id, Err(message))) => finish(&socket, &run_id, 1, &message).await,
                     Err(error) => {
                         tracing::warn!("malformed run request: {error}");
                         let message = "The server did not understand the request.";
                         let session_id = run_id.as_deref();
-                        emit(
-                            &socket,
-                            "error",
-                            &Failure {
-                                session_id,
-                                message,
-                            },
-                        )
-                        .await;
+                        let failure = Failure {
+                            session_id,
+                            message,
+                        };
+                        emit(&socket, "error", &failure).await;
                     }
                 }
             }
@@ -109,38 +131,56 @@ pub fn listen(socket: &SocketRef, session: &Arc<Session>) {
     socket.on("stop", on_stop);
 }
 
-async fn execute(socket: &SocketRef, session: &Session, run: RegisteredRun) {
-    let run_id = run.id().to_owned();
-    let (sender, receiver) = mpsc::channel(16);
-    let (outcome, ()) = tokio::join!(
-        session.run(run, sender),
-        send_output(socket, &run_id, receiver)
-    );
+/// Register a run, or say why it cannot start.
+fn prepare(session: &Session, run: Run) -> (String, Result<RegisteredRun, String>) {
+    let registered = if session.may_run() {
+        Job::new(&run.language, run.files).and_then(|job| {
+            let registered = session.register(run.session_id.clone(), job);
+            registered.map_err(|busy| busy.to_string())
+        })
+    } else {
+        Err("Rate limit exceeded. Please wait before running more code.".to_owned())
+    };
+    (run.session_id, registered)
+}
 
-    if let Some(message) = &outcome.message {
-        let data = &format!("{message}\n");
-        emit(
-            socket,
-            "output",
-            &Output {
-                session_id: &run_id,
-                r#type: "stderr",
-                data,
-            },
-        )
-        .await;
+async fn execute(socket: &SocketRef, session: &Session, run_id: &str, run: RegisteredRun) {
+    let (sender, receiver) = mpsc::channel(16);
+    let sending = send_output(socket, run_id, receiver);
+    match tokio::join!(session.run(run, sender), sending).0 {
+        Err(busy) => finish(socket, run_id, 1, &busy.to_string()).await,
+        Ok(outcome) => {
+            if let Some(message) = &outcome.message {
+                explain(socket, run_id, message).await;
+            }
+            let exit = Exit {
+                session_id: run_id,
+                code: outcome.code,
+                execution_time: Some(outcome.time.as_millis() as u64),
+            };
+            emit(socket, "exit", &exit).await;
+        }
     }
-    let execution_time = outcome.time.as_millis() as u64;
-    emit(
-        socket,
-        "exit",
-        &Exit {
-            session_id: &run_id,
-            code: outcome.code,
-            execution_time,
-        },
-    )
-    .await;
+}
+
+/// End a run that never started.
+async fn finish(socket: &SocketRef, run_id: &str, code: i64, message: &str) {
+    explain(socket, run_id, message).await;
+    let exit = Exit {
+        session_id: run_id,
+        code,
+        execution_time: None,
+    };
+    emit(socket, "exit", &exit).await;
+}
+
+async fn explain(socket: &SocketRef, run_id: &str, message: &str) {
+    let output = Output {
+        session_id: run_id,
+        r#type: "stderr",
+        data: &format!("{message}\n"),
+    };
+    emit(socket, "output", &output).await;
 }
 
 /// Pass on output until the run ends.
@@ -160,6 +200,7 @@ async fn send_output(socket: &SocketRef, run_id: &str, mut receiver: mpsc::Recei
             let r#type = match source {
                 Source::Stdout => "stdout",
                 Source::Stderr => "stderr",
+                Source::System => "system",
             };
             emit(
                 socket,
@@ -241,7 +282,7 @@ mod tests {
         let exit = Exit {
             session_id: "1",
             code: 0,
-            execution_time: 5,
+            execution_time: Some(5),
         };
         assert_eq!(
             serde_json::to_string(&exit).unwrap(),
