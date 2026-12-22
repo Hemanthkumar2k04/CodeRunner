@@ -49,6 +49,12 @@ docker compose up --build -d
 | `docker compose logs -f` | Follow logs |
 | `docker compose up --build -d` | Rebuild and start |
 
+The backend only builds images that are missing. After an update that changes `runtimes/`, rebuild them:
+
+```bash
+for lang in python javascript java cpp postgres; do docker build -t $lang-runtime runtimes/$lang; done
+```
+
 ---
 
 ### Local Development

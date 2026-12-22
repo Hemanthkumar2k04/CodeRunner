@@ -105,4 +105,5 @@ It **replaces** [performance.md](performance.md) with the new results, so restor
 | Jest prints results but does not exit | Run it with `--forceExit` |
 | Server exits with "Docker daemon is not running or not accessible" | Start Docker, or add your user to the `docker` group |
 | Runs fail with "No such image" | Build the runtime images with `./setup.sh --skip-deps` |
+| "Permission denied" when a program saves a file, or when C, C++ or Java compiles | The images predate the fix to who owns `/app`. [Rebuild them](../README.md#docker-compose-recommended) |
 | Load test says no server is running | Start one with `cd server && npm run dev`, or `./setup.sh --docker` |
