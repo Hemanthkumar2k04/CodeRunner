@@ -88,6 +88,7 @@ CodeRunner/
 ├── server/              # Express + TypeScript backend
 │   ├── src/             # Server source code (unit tests alongside)
 │   └── tests/           # Load tests and sample programs
+├── server-rust/         # Rust replacement for server/, in progress (see its README)
 ├── runtimes/            # Docker images for each language
 ├── scripts/             # Utility scripts
 │   ├── cleanup.sh       # Remove ALL CodeRunner containers/networks (see below)
