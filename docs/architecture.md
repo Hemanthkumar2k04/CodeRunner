@@ -1,208 +1,127 @@
-# System Architecture
+# Architecture
 
-How CodeRunner is put together and what happens when someone presses Run.
+How CodeRunner is put together, and what happens when someone presses Run. For the parts of the server and the reasons behind them, see [its README](../server-rust/README.md#how-it-works).
 
 ## Overview
 
-CodeRunner has three parts:
-
-- a **React client** with a Monaco editor, a file tree and a console
-- a **Node.js server** that queues executions and drives Docker
-- short-lived **runtime containers**, one image per language, where user code runs
-
 ```
-Browser ──── Socket.IO + HTTP ────► Server ──── Docker Engine API ────► Runtime containers
-                                      │                                  one network per user session
-                                      ├─ ExecutionQueue    who runs next
-                                      ├─ SessionPool       container reuse and expiry
-                                      ├─ NetworkManager    networks and subnets
-                                      └─ KernelManager     notebook processes
+Browser ──── HTTP + Socket.IO ────► Server ──── Docker API ────► Containers
+             the page, runs,        (Rust)                       one network per user,
+             notebooks                                           offline unless switched on
 ```
 
-| Setup | Client | Server | How the browser reaches the server |
-|---|---|---|---|
-| Local development | Vite on `:5173` | `:3000` | Vite proxies `/api` and `/admin/*`; the socket connects to `:3000` directly |
-| Docker Compose | nginx on `:3101` | `:3100`, internal only | nginx proxies `/api/` and `/socket.io/`, and answers `/admin` with 403 |
+- The **client** is a React page with an editor, a file tree and a console. The server sends it, so there is nothing to install on the PCs.
+- The **server** checks who may connect, queues the runs and controls Docker.
+- **Containers** run the programs. There is one image per language, and a small one, `network-runtime`, for the network of each user.
 
-All server state (queue, pool, metrics, logs) is in memory and is lost on restart. Run only one server per Docker host: each server removes session containers it does not recognise, so two would delete each other's.
-
-## Life of an execution
-
-1. The client emits `run` with the active file marked `toBeExec`, the other files of the same language, and data files such as `.csv` and `.json`.
-2. The server applies the per-socket rate limit and puts the request in the queue.
-3. When a slot is free, the server validates the files.
-4. It gets a container from the pool, creating the session's network and the container if needed.
-5. The files are streamed into `/app` as an in-memory tar archive. Nothing is written to the host's disk.
-6. The language's command is executed in the container. Output is batched every 100 ms and sent as `output` events. Text from `input` events goes to stdin.
-7. When the process ends the server sends `exit` with the exit code and duration, and returns the container to the pool.
-
-`POST /api/run` follows the same steps in a separate function (`executeWithSessionContainer`), waits for the program to finish, and returns everything in one response.
-
-### Commands
-
-| Language | Image | Command |
+| Setup | Address | |
 |---|---|---|
-| `python` | `python-runtime` (3.12 with numpy, pandas, matplotlib, scipy, scikit-learn, seaborn, pillow) | `python -u <file>` |
-| `javascript` | `javascript-runtime` (Node 18) | `node <file>` |
-| `cpp` | `cpp-runtime` (Alpine GCC) | compiles every `.c` file with `gcc`, or every C++ file with `g++`, in the top-level folder, then runs the result |
-| `java` | `java-runtime` (JDK 17) | compiles every `.java` file, then runs the class named after the active file |
-| `sql` | `postgres-runtime` (PostgreSQL 15) | `psql -f <file>` against a server inside the container |
+| In a lab | `:3000` | The server runs directly on the machine |
+| Docker Compose | `localhost:3101` | For trying it out, on the same computer only |
+| Development | `localhost:5173` | Vite serves the client and passes `/api` and `/socket.io` on to the server on `:3000` |
 
-## Server
+The server keeps its state in memory: queue, sessions, notebooks and the internet switch. A restart ends all programs and forgets notebook variables.
 
-Located in `server/src/`.
+## What happens on Run
 
-| File | Responsibility |
-|---|---|
-| `index.ts` | HTTP routes, socket events, `ExecutionQueue`, file validation, commands, startup checks, cleanup timers, shutdown |
-| `pool.ts` | Containers per session: creation, reuse, expiry |
-| `networkManager.ts` | Session networks, subnet allocation, orphan cleanup |
-| `kernelManager.ts` | Notebook kernels |
-| `dockerClient.ts` | The only module that talks to the Docker Engine API |
-| `adminRoutes.ts` | `/admin/*` endpoints and their authentication |
-| `adminMetrics.ts`, `pipelineMetrics.ts` | Usage metrics and execution timings |
-| `testRunner.ts` | Starts load tests for the admin dashboard |
-| `config.ts` | Settings from environment variables |
-| `logger.ts` | In-memory log buffer |
+1. The client sends `run` with the file to run, the other files of that language, and data files such as `.csv`.
+2. The server checks the files and the rate limit.
+3. The user waits in the queue, unless another of their programs is already running.
+4. The server takes a clean container of that language, or creates one, together with the user's network if this is their first run.
+5. It copies the files to `/app` and starts the program.
+6. Output goes to the browser in batches, every 50 ms at most. What the user types goes to the program.
+7. When the program ends, or Stop or a limit ends it, the server kills everything that is left in the container, empties it, and only then reports the exit code.
 
-### Execution queue
+`POST /api/run` does the same, but returns everything in one answer.
 
-| Setting | Default | Variable |
+| Language | Image | What runs |
 |---|---|---|
-| Executions at once | 50 | `MAX_CONCURRENT_SESSIONS` |
-| Waiting requests | 200 | `MAX_QUEUE_SIZE` |
-| Longest wait | 60 s | `QUEUE_TIMEOUT` |
+| `python` | Python 3.12 with numpy, pandas, matplotlib, scipy, scikit-learn, seaborn, pillow | The file |
+| `javascript` | Node.js 18 | The file |
+| `java` | JDK 17 | Compiles the folder of the file and those below it, then runs the class of the file |
+| `cpp` (also C) | Alpine with GCC | Compiles the files in the folder of the file, then runs the result |
+| `sql` | PostgreSQL 15 | The file, with `psql`, on a database of the user's own. Tables stay until the container has been unused for 15 minutes |
 
-Browser runs have priority 2 and `/api/run` has priority 1; equal priorities run in order of arrival. Notebook cells do not use the queue. When the queue is full, `/api/run` answers 503.
+## Networks
 
-### Container pool
+Each user has a network of their own, and the programs of one user share one address. So a server and a client program of the same user find each other through `localhost`, and never meet those of other users.
 
-The pool is keyed by session. For browser users the session is the Socket.IO connection (`socket.id`), not the `sessionId` in event payloads, which only identifies one run.
+These networks are isolated: they lead nowhere, not even to the machine itself. When the internet is switched on, each user's address is also connected to one shared network with a way out. A firewall inside it, which programs cannot change, blocks
 
-- A container is reused by later runs of the same language in the same session. If it is still busy or being cleaned, another one is created.
-- It is removed after 90 seconds without use (`SESSION_TTL`), or when the user disconnects. The expiry check runs every 30 seconds.
-- `/app` and `/tmp` are emptied after Python and SQL runs. For JavaScript, C/C++ and Java they are left as they are unless `SKIP_STATELESS_CLEANUP=false`.
-- SQL containers keep their database between runs, so tables persist until the container is removed.
-- Each `/api/run` request is a new session, so it always starts a new container. That container stays until it expires.
+- private and other special addresses, which includes the college network,
+- the addresses in `ALLOWED_NETWORKS`,
+- the server and all other users, and
+- IPv6.
 
-| Container | Memory | CPUs |
-|---|---|---|
-| JavaScript, C/C++, Java | 512 MB (`DOCKER_MEMORY`) | 0.5 (`DOCKER_CPUS`) |
-| Python | 2 GB (`DOCKER_MEMORY_PYTHON`) | 0.5 |
-| SQL | 1 GB (`DOCKER_MEMORY_SQL`) | 0.5 |
-| Notebook | 1 GB (`DOCKER_MEMORY_SQL`) | 1 (`DOCKER_CPUS_NOTEBOOK`) |
+Looking up names (port 53) is the only exception. If the firewall cannot be loaded, the address container stops, and the program does not start. If the internet cannot be switched off for a user, their next program does not start either.
 
-### Networks
+Databases never get internet, as they have to accept connections from the network.
 
-Each session has its own bridge network, `coderunner-session-<id>`, so programs in one session can talk to each other, for example a socket server and its client. Containers are attached to this network only, which keeps them out of reach of other sessions.
-
-- Every network gets a `/28` subnet from two pools, `10.201.0.0/16` and `10.202.0.0/16` by default, which allows 8192 networks at a time. Change them with `DOCKER_SUBNET_POOL1` and `DOCKER_SUBNET_POOL2` if they clash with your LAN.
-- Subnets are handed out in rotation and released when the network is removed. If one turns out to be taken, the retry uses a different one.
-- Empty networks older than 60 seconds are removed every 2 minutes, regardless of age when many pile up. Networks in use are left alone.
-
-### Notebooks
-
-Each open `.ipynb` file has a kernel: a Python process in its own container that lives until the user disconnects or shuts it down, so variables persist between cells. The server sends cells to its stdin and recognises output, images and errors by marker lines. Only the connection that started a kernel can use it.
-
-### Logging
-
-Only errors and startup, shutdown and client connection messages are printed to the terminal. Everything else goes to an in-memory buffer of 2000 entries, shown in the dashboard's Logs tab.
+Each network takes a `/24` out of `10.201.0.0/16` and `10.202.0.0/16`, enough for 3840 at a time. If your network uses these ranges, change `DOCKER_SUBNET_POOL1` and `DOCKER_SUBNET_POOL2`.
 
 ## Client
 
 Located in `client/src/`.
 
-| File | Responsibility |
+| File | Job |
 |---|---|
-| `App.tsx` | Routes (`/editor`, `/admin`), page layout, choosing which files a run sends |
-| `stores/useEditorStore.ts` | All files, tabs and console output (Zustand) |
-| `lib/socket.ts` | The one Socket.IO connection; writes incoming output to the store |
-| `hooks/useSocket.ts` | Run, stop and stdin |
-| `hooks/useNotebookKernel.ts` | Notebook kernel events |
-| `components/Workspace.tsx`, `MobileWorkspace.tsx` | File tree above and below 1024 px |
-| `components/CodeEditor.tsx` | Tabs and Monaco; switches to the notebook editor or file preview by file type |
-| `components/Console.tsx` | One console per executed file |
-| `components/AdminPage.tsx`, `components/admin/` | Admin dashboard, loaded on demand |
+| `App.tsx` | Page layout, and which files a run sends |
+| `stores/useEditorStore.ts` | Files, tabs and console output |
+| `stores/useServerStore.ts` | What the server says about itself: whether programs have internet |
+| `lib/socket.ts` | The one Socket.IO connection |
+| `lib/monaco.ts` | The editor and its workers. Import `Editor` from here, because the package itself loads them from the internet |
+| `hooks/useSocket.ts`, `hooks/useNotebookKernel.ts` | Run, Stop and input; notebooks |
+| `components/CodeEditor.tsx`, `NotebookEditor.tsx`, `Console.tsx` | Editor, notebook, console |
+| `components/Workspace.tsx`, `MobileWorkspace.tsx` | File tree, above and below 1024 px |
 
-Files are kept in the browser's IndexedDB, survive a page reload, and are cleared when a new browser tab is opened. Limits are 500 KB per file and 4 MB per workspace.
+Files are kept in the browser (IndexedDB). They survive a reload, but **a new tab deletes them**; the plan moves them to the server. Limits are 500 KB per file and 4 MB in total.
 
 ## API
 
-### HTTP
-
-| Endpoint | Description |
+| HTTP | |
 |---|---|
-| `GET /api/health` | `{ status, uptime }`; used by the Compose health check |
-| `GET /health` | Status, version, environment and time. Not proxied by nginx |
-| `POST /api/run` | `{ language, files }` → `{ stdout, stderr, exitCode, executionTime }` |
+| `GET /api/health` | `{ status, uptime }` |
+| `POST /api/run` | `{ language, files }` → `{ stdout, stderr, exitCode, executionTime }`. At most 30 seconds |
 
 ```bash
-curl -X POST http://localhost:3000/api/run -H 'Content-Type: application/json' \
-  -d '{"language":"python","files":[{"name":"main.py","path":"main.py","content":"print(1)","toBeExec":true}]}'
+curl http://localhost:3000/api/run -H 'Content-Type: application/json' -d '{"language":"python","files":[{"name":"main.py","path":"main.py","content":"print(1)","toBeExec":true}]}'
 ```
 
-Admin endpoints need the `X-Admin-Key` header and answer 401 without it.
-
-| Endpoint | Description |
+| Socket.IO, client → server | |
 |---|---|
-| `GET /admin/stats` | Queue, containers, networks, clients and system load |
-| `GET /admin/pipeline-metrics` | Execution times by percentile and language |
-| `GET /admin/logs` | Log buffer; filter with `level`, `category`, `search`, `limit`, `sinceId` |
-| `GET /admin/metrics/today`, `/admin/metrics/:date` | Metrics for a day (`YYYY-MM-DD`), kept for 30 days |
-| `GET /admin/snapshots`, `/admin/history` | Snapshots taken each minute; recent requests |
-| `GET /admin/report/download` | A day's metrics as CSV |
-| `POST /admin/reset` | Reset metrics |
-| `POST /admin/run-load-test` | Start a load test |
-| `GET /admin/load-test-reports`, `GET` / `DELETE .../:id` | Saved load test reports |
-
-### Socket.IO events
-
-| Client → server | Payload |
-|---|---|
-| `run` | `{ sessionId, language, files }` |
-| `input` | Text for the running program's stdin |
+| `run` | `{ sessionId, language, files }`. The client chooses the ID of the run |
+| `input` | Two values: the text, and the `sessionId` of the run it is for |
 | `stop` | `{ sessionId }` |
 | `kernel:start` | `{ notebookId, language }` |
 | `kernel:execute` | `{ kernelId, cellId, code }` |
 | `kernel:interrupt`, `kernel:restart`, `kernel:shutdown` | `{ kernelId }` |
-| `loadtest:start`, `loadtest:stop` | `{ intensity, languages }`, `{ testId }` |
 
-| Server → client | Payload |
+| Socket.IO, server → client | |
 |---|---|
-| `output` | `{ sessionId, type, data }`, where `type` is `stdout`, `stderr` or `system` |
-| `exit` | `{ sessionId, code, executionTime }`; `code` is -1 after `stop` |
-| `kernel:started`, `kernel:status`, `kernel:output`, `kernel:execution_started`, `kernel:cell_complete` | Kernel progress |
-| `kernel:interrupted`, `kernel:restarted`, `kernel:shutdown_complete`, `kernel:error` | Kernel results |
-| `loadtest:started`, `loadtest:progress`, `loadtest:complete`, `loadtest:error` | Load test progress |
-
-## Configuration
-
-Settings are environment variables. [server/.env.example](../server/.env.example) describes them and `server/src/config.ts` holds the defaults. The server refuses to start if a subnet pool is malformed, or if `NODE_ENV=production` and `ADMIN_KEY` is not set.
+| `internet` | `{ on }`, after connecting and on every change |
+| `output` | `{ sessionId, type, data }`; the type is `stdout`, `stderr` or `system` |
+| `exit` | `{ sessionId, code, executionTime }`; the code is -1 if the server ended the program |
+| `kernel:started`, `kernel:status`, `kernel:execution_started`, `kernel:output`, `kernel:cell_complete` | Progress of a notebook |
+| `kernel:interrupted`, `kernel:restarted`, `kernel:shutdown_complete`, `kernel:error` | Answers to requests |
 
 ## Security
 
-CodeRunner runs whatever code its users submit and needs access to the Docker socket, which is equivalent to root on the host. Treat it as a tool for a trusted network, such as a lab, and not as a public service.
+CodeRunner runs whatever its users write, and it needs access to Docker, which equals root rights on the machine. Use it on a trusted network only.
 
-### What is in place
+**What is in place**
 
-- Code runs in containers with memory and CPU limits, as a non-root user except in SQL containers.
-- Sessions cannot connect to each other's containers, because each session has its own network.
-- File names may contain only letters, digits and `. _ - /`. Absolute paths and `..` are rejected. A run is limited to 50 files and 10 MB in total.
-- File names are quoted before they reach a shell.
-- Rate limits: 10 runs per 10 seconds per browser connection, and 30 `/api/run` requests per minute per IP address.
-- Admin endpoints require a key, sent only as a header.
-- A notebook kernel can be used only by the connection that started it.
+- Addresses outside `ALLOWED_NETWORKS` get an error page and nothing else. The server looks at the connection itself and ignores headers such as `X-Forwarded-For`. Programs cannot connect to the server either.
+- Pages of other websites cannot use the server through a visitor's browser: requests must come from its own page.
+- Programs are offline unless the internet is on, and even then cannot reach the college network, the server or other users.
+- Only someone with an account on the server machine can switch the internet: the user who runs the server, or root.
+- Programs do not run as root, and have limits on memory, CPU, processes, time and output.
+- File names may contain only certain characters, and cannot lead out of the work folder. A run has at most 50 files and 10 MB.
+- The page loads and runs nothing from elsewhere (Content Security Policy). HTML from notebooks is not shown.
 
-### Known gaps
+**What is not**
 
-- **There is no user authentication.** Anyone who can open the page can run code.
-- **Containers have outbound network access**, including to your LAN.
-- **Browser runs have no time limit.** `/api/run` gives up after 30 seconds. In both cases, and after Stop, only the output stream is closed: the program keeps running until its container is removed.
-- **Load tests can be started without the admin key** through the `loadtest:start` event.
-- **The `/api/run` limit is easy to avoid or share.** Requests with the header `x-load-test: true` skip it. Behind nginx, all clients count as one address.
-
-## Possible future work
-
-- Running on more than one Docker host
-- A distributed task queue
-- Monitoring and alerting outside the process
+- **There are no accounts.** Whoever may connect can run code.
+- **The connection is not encrypted.** Others on the same network could read along.
+- **An address is not proof of a place.** Someone in the college could pass the connection on to the outside.
+- **Name lookups can carry data out** while the internet is on, also to the college's own name server.
+- **Containers share the kernel of the machine.** A flaw in it could let a program out, so keep the system and Docker up to date.

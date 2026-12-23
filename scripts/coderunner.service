@@ -1,0 +1,23 @@
+# Starts the server with the machine, on Linux with systemd. See "In a lab" in README.md.
+# The paths assume that the project is in /opt/coderunner and was built with ./setup.sh.
+
+[Unit]
+Description=CodeRunner
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+# A user of its own, in the group docker
+User=coderunner
+WorkingDirectory=/opt/coderunner/server-rust
+ExecStart=/opt/coderunner/server-rust/target/release/coderunner-server
+# Settings, one NAME=value per line. The file need not exist.
+EnvironmentFile=-/etc/coderunner.env
+Restart=always
+RestartSec=2
+# Enough to remove the containers of all programs
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

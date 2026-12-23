@@ -42,67 +42,19 @@ export default defineConfig({
           if (id.includes('node_modules/@radix-ui/')) {
             return 'vendor-radix';
           }
-          // Recharts — only used by AdminPage (lazy-loaded)
-          if (id.includes('node_modules/recharts/') || id.includes('node_modules/d3-')) {
-            return 'vendor-recharts';
-          }
         },
       },
     },
   },
   server: {
-    host: '0.0.0.0',
+    // For this computer only: to the server, everyone who comes through here is this computer.
+    host: 'localhost',
     port: 5173,
+    // The server in ../server-rust. The Host header stays as it is, because the server
+    // refuses requests that come from the page of another host.
     proxy: {
-      '/admin/stats': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/admin/metrics': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/admin/report': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/admin/reset': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/admin/logs': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/admin/snapshots': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/admin/history': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/admin/pipeline-metrics': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/admin/load-test-reports': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/admin/run-load-test': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/api': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-      },
-      '/socket.io': {
-        target: 'http://localhost:3000',
-        changeOrigin: true,
-        ws: true,
-      },
+      '/api': 'http://localhost:3000',
+      '/socket.io': { target: 'http://localhost:3000', ws: true },
     },
   },
 })

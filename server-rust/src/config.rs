@@ -1,20 +1,29 @@
 //! Settings, read from environment variables once at startup.
 
-use std::{collections::HashMap, env, fmt::Display, str::FromStr, time::Duration};
+use std::{collections::HashMap, env, fmt::Display, path::PathBuf, str::FromStr, time::Duration};
 
 use anyhow::{Result, anyhow, ensure};
 
-use crate::{language::Language, subnets::Pool};
+use crate::{access::Networks, language::Language, subnets::Pool};
 
 pub struct Config {
     pub port: u16,
+    /// Where the files of the client are.
+    pub client_dir: PathBuf,
+    /// Who may connect, besides this computer.
+    pub allowed_networks: Networks,
+    /// Whether programs can reach the internet when the server starts.
+    pub internet: bool,
+    /// Holds the address of a user's programs, and the firewall for it.
+    pub network_image: String,
     runtimes: HashMap<Language, Runtime>,
-    /// CPU limit per container, in billionths of a CPU, as Docker counts it.
-    pub nano_cpus: i64,
+    pub notebook: Runtime,
     pub limits: Limits,
     pub subnet_pools: [Pool; 2],
     /// How long an unused container is kept.
     pub container_ttl: Duration,
+    /// How long the variables of an unused notebook are kept.
+    pub notebook_ttl: Duration,
 
     /// How many programs run at once, how many more may wait, and how long.
     pub max_running: usize,
@@ -30,6 +39,8 @@ pub struct Runtime {
     pub image: String,
     /// Memory limit, in bytes.
     pub memory: i64,
+    /// CPU limit, in billionths of a CPU, as Docker counts it.
+    pub nano_cpus: i64,
 }
 
 /// What a single run may use before the server ends it.
@@ -45,8 +56,6 @@ pub struct Limits {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let cpus: f64 = setting("DOCKER_CPUS", "0.5")?;
-        ensure!(cpus > 0.0, "DOCKER_CPUS must be more than 0");
         let time_limit = |name, default| {
             let seconds = setting(name, default)?;
             ensure!(seconds > 0, "{name} must be more than 0");
@@ -61,9 +70,21 @@ impl Config {
         );
 
         Ok(Self {
-            port: setting("PORT", "3000")?,
+            port: port()?,
+            client_dir: setting("CLIENT_DIR", "../client/dist")?,
+            // By default, those that are not used on the internet.
+            allowed_networks: setting(
+                "ALLOWED_NETWORKS",
+                "10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16",
+            )?,
+            internet: setting::<Switch>("INTERNET", "off")?.0,
+            network_image: setting("NETWORK_RUNTIME_IMAGE", "network-runtime")?,
             runtimes: runtimes()?,
-            nano_cpus: (cpus * 1e9) as i64,
+            notebook: Runtime {
+                image: setting("PYTHON_RUNTIME_IMAGE", "python-runtime")?,
+                memory: setting::<Memory>("DOCKER_MEMORY_NOTEBOOK", "1024m")?.0,
+                nano_cpus: nano_cpus("DOCKER_CPUS_NOTEBOOK", "1")?,
+            },
             limits: Limits {
                 time: time_limit("RUN_TIME_LIMIT_SECONDS", "1800")?,
                 idle: time_limit("RUN_IDLE_LIMIT_SECONDS", "300")?,
@@ -74,6 +95,7 @@ impl Config {
                 setting("DOCKER_SUBNET_POOL2", "10.202")?,
             ],
             container_ttl: milliseconds("SESSION_TTL", "900000")?,
+            notebook_ttl: milliseconds("NOTEBOOK_TTL", "3600000")?,
             max_running,
             max_waiting: setting("MAX_QUEUE_SIZE", "200")?,
             max_wait: milliseconds("QUEUE_TIMEOUT", "60000")?,
@@ -85,6 +107,10 @@ impl Config {
     pub fn runtime(&self, language: Language) -> &Runtime {
         &self.runtimes[&language]
     }
+}
+
+pub fn port() -> Result<u16> {
+    setting("PORT", "3000")
 }
 
 fn runtimes() -> Result<HashMap<Language, Runtime>> {
@@ -119,16 +145,37 @@ fn runtimes() -> Result<HashMap<Language, Runtime>> {
         let runtime = Runtime {
             image: setting(image, default_image)?,
             memory: setting::<Memory>(memory, default_memory)?.0,
+            nano_cpus: nano_cpus("DOCKER_CPUS", "0.5")?,
         };
         Ok((language, runtime))
     };
     Language::ALL.into_iter().map(runtime).collect()
 }
 
+fn nano_cpus(name: &str, default: &str) -> Result<i64> {
+    let cpus: f64 = setting(name, default)?;
+    ensure!(cpus > 0.0, "{name} must be more than 0");
+    Ok((cpus * 1e9) as i64)
+}
+
 fn setting<T: FromStr<Err: Display>>(name: &str, default: &str) -> Result<T> {
     let value = env::var(name).unwrap_or_else(|_| default.to_owned());
     let parsed = value.trim().parse();
     parsed.map_err(|error| anyhow!("{name} has an invalid value, \"{value}\": {error}"))
+}
+
+struct Switch(bool);
+
+impl FromStr for Switch {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "on" => Ok(Self(true)),
+            "off" => Ok(Self(false)),
+            _ => Err("expected on or off"),
+        }
+    }
 }
 
 /// An amount of memory in bytes, written as for Docker: `512m` or `2g`.

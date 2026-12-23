@@ -5,165 +5,126 @@
 
 # CodeRunner
 
-A web-based code execution platform built for educational lab environments. Write, run, and test code directly in your browser — no compilers or runtimes to install.
+Write and run programs in the browser, for computer labs. One server on the local network has the compilers and libraries. The lab PCs need a browser and nothing else, not even the internet.
 
 ## Features
 
-- **Browser IDE** — Monaco editor with syntax highlighting and IntelliSense
-- **Multi-Language** — Python, JavaScript, C/C++, Java, SQL, Python Notebooks
-- **Real-Time** — WebSocket streaming of output with performance metrics
-- **Containerized Execution** — code runs in Docker containers with CPU and memory limits, one set per connected user
-- **Admin Dashboard** — live metrics, logs, load testing at `/admin`
+- **Python, JavaScript, Java, C, C++, SQL and Python notebooks**, with live output and typed input
+- **Works without internet:** the server sends everything the page needs, including the editor
+- **Programs are offline** until you [switch the internet on](#internet-for-programs)
+- **Only the addresses you allow** can open it
+- **Users are kept apart:** programs run in Docker containers with limits on memory, CPU, time and output, on a separate network for each user
+- **A full class at once:** when the server is busy, runs wait in a queue
 
-## Quick Start
+There are no user accounts: everybody who may open the page can use it, and files stay in the browser.
 
-### Prerequisites
+## Try it out
 
-- [Docker](https://docs.docker.com/get-docker/) (with Compose V2)
-- [Node.js](https://nodejs.org/) 20.19+ or 22.12+ *(local dev only; `.nvmrc` pins 24)*
-
----
-
-### Docker Compose (recommended)
-
-One command to build and run everything:
+You need [Docker](https://docs.docker.com/get-docker/) 28 or newer, with Compose V2.
 
 ```bash
 ./setup.sh --docker
 ```
 
-The app will be available at **http://localhost:3101**.
-
-On the first start the backend builds the five language images in the background. The page loads before they are ready, so runs in a given language fail until its image is built. `docker images "*-runtime"` lists the images that are ready. The backend log only mentions builds that fail.
-
-Or manually:
+Then open **http://localhost:3101**. The first time takes several minutes. This setup can only be opened on the same computer. To stop it:
 
 ```bash
-docker compose up --build -d
+docker compose down
 ```
 
-| Command | Description |
-|---|---|
-| `docker compose up -d` | Start containers |
-| `docker compose down` | Stop containers |
-| `docker compose logs -f` | Follow logs |
-| `docker compose up --build -d` | Rebuild and start |
+## In a lab
 
-The backend only builds images that are missing. After an update that changes `runtimes/`, rebuild them:
+Here the server runs directly on a Linux machine, not in a container. That way it sees the real address of every PC and can tell which ones to refuse.
+
+You need Docker 28 or newer, [Node.js](https://nodejs.org/) 20.19 or newer (only to build the page) and [Rust](https://rustup.rs/). Building needs the internet. Running does not.
+
+### 1. Build it
 
 ```bash
-for lang in python javascript java cpp postgres; do docker build -t $lang-runtime runtimes/$lang; done
+sudo mkdir /opt/coderunner && sudo chown "$USER" /opt/coderunner
 ```
 
----
-
-### Local Development
+```bash
+git clone https://github.com/Hemanthkumar2k04/CodeRunner.git /opt/coderunner
+```
 
 ```bash
-# 1. Install deps and build runtime images (Windows: .\scripts\setup.ps1)
+cd /opt/coderunner && ./setup.sh
+```
+
+### 2. Choose who may open it
+
+Create `/etc/coderunner.env` with the addresses of your labs, separated by commas:
+
+```
+ALLOWED_NETWORKS=10.20.0.0/16, 10.30.4.0/24
+```
+
+Without this setting, every private address may connect (`10.…`, `172.16.…` to `172.31.…`, `192.168.…`). The server itself always may. [All settings](server-rust/README.md#settings)
+
+### 3. Start it with the machine
+
+```bash
+sudo useradd --system --groups docker coderunner
+```
+
+```bash
+sudo cp scripts/coderunner.service /etc/systemd/system/
+```
+
+```bash
+sudo systemctl enable --now coderunner
+```
+
+The PCs open `http://<address of the server>:3000`. If the machine has a firewall, open port 3000 in it. To read the log, use `journalctl -u coderunner`; it also shows which addresses were refused.
+
+> [!IMPORTANT]
+> Do not put a reverse proxy such as nginx in front of it on the same machine. Every PC would look like the server itself, which may always connect.
+
+### Internet for programs
+
+Programs cannot reach anything but each other until you switch the internet on. This takes effect at once, also for programs that are running:
+
+```bash
+sudo /opt/coderunner/server-rust/target/release/coderunner-server internet on
+```
+
+Use `off` to switch it off again, or neither to see the current state. If you changed `PORT`, put `PORT=…` after `sudo`. Under Docker Compose, the command is `docker compose exec coderunner coderunner-server internet on`.
+
+When it is on, programs reach the internet, but still not the college network, the server or other users. Databases stay offline. After a restart, the server goes back to the setting `INTERNET`, which is `off` unless you change it.
+
+## Development
+
+```bash
 ./setup.sh
+```
 
-# 2. Start backend (terminal 1)
-cd server && npm run dev
+```bash
+cd server-rust && cargo run
+```
 
-# 3. Start frontend (terminal 2)
+In a second terminal:
+
+```bash
 cd client && npm run dev
 ```
 
-Frontend at `http://localhost:5173`, backend at `http://localhost:3000`. The backend does not reload on changes; restart it after editing server code.
+Open **http://localhost:5173**. The page updates as you edit the client. After a change to the server, restart it.
 
-## Configuration
-
-Server settings are environment variables, documented in [server/.env.example](server/.env.example).
-
-- **Local development:** copy it to `server/.env`. Without that file the defaults in `server/src/config.ts` apply.
-- **Docker Compose:** `server/.env` is not used. Add settings to the `environment` section of the `backend` service in `docker-compose.yml`.
-
-## Project Structure
-
-```
-CodeRunner/
-├── client/              # React + Vite frontend
-│   └── nginx.conf       # Nginx reverse proxy config
-├── server/              # Express + TypeScript backend
-│   ├── src/             # Server source code (unit tests alongside)
-│   └── tests/           # Load tests and sample programs
-├── server-rust/         # Rust replacement for server/, in progress (see its README)
-├── runtimes/            # Docker images for each language
-├── scripts/             # Utility scripts
-│   ├── cleanup.sh       # Remove ALL CodeRunner containers/networks (see below)
-│   ├── run-tests.sh     # Run all test suites
-│   ├── run-load-tests.sh
-│   └── setup.ps1        # Windows setup script
-├── docs/                # Architecture, testing & performance docs
-├── docker-compose.yml   # Production deployment
-├── server.Dockerfile    # Backend container
-├── client.Dockerfile    # Frontend container
-└── setup.sh             # Setup script
-```
-
-> [!WARNING]
-> `scripts/cleanup.sh` force-removes every container with `coderunner` in its name, including the Compose backend and frontend. Only run it when CodeRunner is stopped.
-
-## Admin Dashboard
-
-In local development, open **http://localhost:5173/admin** and enter the admin key. The default is `dev-admin-key-change-in-production`; set `ADMIN_KEY` in `server/.env` to change it.
-
-Under Docker Compose the dashboard is not available from the browser: `client/nginx.conf` answers `/admin` with 403 on purpose. Remove those two `location` blocks and proxy `/admin/` to the backend if you want to expose it.
-
-### Security Configuration
-
-IMPORTANT: Before deploying, you **must** change the default admin key (`development_key` under Compose), using an environment variable or by editing `docker-compose.yml`.
-
-**Option A: Environment Variable (Recommended)**
-Create a `.env` file in the root or set it in your shell:
-```bash
-ADMIN_KEY=your_very_secure_secret_key
-```
-
-**Option B: Docker Compose**
-Edit the `environment` section in `docker-compose.yml`:
-```yaml
-services:
-  backend:
-    environment:
-      - ADMIN_KEY=your_very_secure_secret_key
-```
-
-Requests authenticate with the `X-Admin-Key` header (handled by the dashboard UI).
-
-Read [Security](docs/architecture.md#security) before exposing CodeRunner beyond a trusted network.
-
-## Testing
-
-```bash
-# Unit tests
-cd server && npm test
-cd client && npm run test:run
-
-# All tests
-./scripts/run-tests.sh
-
-# Load tests, against a running server (also available in the admin dashboard)
-./scripts/run-load-tests.sh light
-```
-
-See the [testing guide](docs/testing.md).
-
-## Tech Stack
-
-| Layer | Technology |
+| | |
 |---|---|
-| Frontend | React, TypeScript, Vite, Monaco Editor |
-| Backend | Node.js, Express, TypeScript, Socket.IO |
-| Execution | Docker containers, queue system, container pools |
-| Proxy | Nginx (gzip, caching, WebSocket) |
+| `client/` | The page: React, TypeScript, Vite, Monaco Editor |
+| `server-rust/` | The server: Rust, axum, Socket.IO |
+| `runtimes/` | The Docker images that programs run in |
+| `docs/` | [Architecture](docs/architecture.md), [testing](docs/testing.md) |
+| `scripts/run-tests.sh` | Runs all tests |
+| `scripts/cleanup.sh` | Removes the containers and networks of programs, if a server left any behind |
+| `scripts/coderunner.service` | Starts the server with the machine |
+| `setup.sh`, `Dockerfile`, `docker-compose.yml` | Setup |
 
-## Documentation
+## Security
 
-- [Architecture](docs/architecture.md)
-- [Testing guide](docs/testing.md)
-- [Performance](docs/performance.md)
+CodeRunner runs whatever its users write, and it needs access to Docker, which equals root rights on the machine. Give it a machine of its own on a trusted network, and never open it to the internet. [What protects it, and what does not](docs/architecture.md#security)
 
 ## Contributing
 
@@ -171,4 +132,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

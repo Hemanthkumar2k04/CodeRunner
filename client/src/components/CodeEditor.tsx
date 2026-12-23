@@ -1,11 +1,13 @@
 // client/src/components/CodeEditor.tsx
 import { useCallback, useRef, useEffect } from 'react';
-import Editor, { type Monaco } from '@monaco-editor/react';
+import type { Monaco } from '@monaco-editor/react';
+import { Editor } from '@/lib/monaco';
 import type { editor } from 'monaco-editor';
 import { KeyCode, KeyMod } from 'monaco-editor';
 import { useTheme } from './theme-provider';
 import { useEditorStore } from '@/stores/useEditorStore';
 import type { EditorState } from '@/stores/useEditorStore';
+import { useServerStore } from '@/stores/useServerStore';
 import { getMonacoLanguage, getLanguageFromExtension, formatBytes, getFileSize } from '@/lib/file-utils';
 import { isNotebookFile } from '@/lib/notebook-utils';
 import { NotebookEditor } from './NotebookEditor';
@@ -21,7 +23,7 @@ import {
 } from '@/components/ui/tooltip';
 import { FileIcon } from '@/components/FileIcon';
 import { ScrollArea, ScrollBar } from '@/components/ui/scroll-area';
-import { X, Play, Code2, Info, Square } from 'lucide-react';
+import { X, Play, Code2, Globe, GlobeLock, Info, Square } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 interface CodeEditorProps {
@@ -39,6 +41,7 @@ export function CodeEditor({ onRunClick, onStopClick }: CodeEditorProps) {
   const closeTab = useEditorStore((state: EditorState) => state.closeTab);
   const updateContent = useEditorStore((state: EditorState) => state.updateContent);
   const markAsSaved = useEditorStore((state: EditorState) => state.markAsSaved);
+  const internet = useServerStore((state) => state.internet);
 
   // Reference to Monaco editor instance
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
@@ -93,22 +96,23 @@ export function CodeEditor({ onRunClick, onStopClick }: CodeEditorProps) {
     }
   }, [onRunClick, onStopClick, isRunning]);
 
-  const handleEditorDidMount = useCallback((editor: editor.IStandaloneCodeEditor) => {
-    // Store editor reference
-    editorRef.current = editor;
-
-
-    // Add Ctrl+Enter keyboard shortcut to run code
-    editor.addCommand(
-      KeyMod.CtrlCmd | KeyCode.Enter,
-      () => {
-        if (activeFile && execLanguage && !isRunning) {
-          handleRunClick();
-        }
-      }
-    );
-
+  const runIfPossible = useCallback(() => {
+    if (activeFile && execLanguage && !isRunning) {
+      handleRunClick();
+    }
   }, [activeFile, execLanguage, isRunning, handleRunClick]);
+
+  // Monaco keeps the first function it gets for Ctrl+Enter. Through this, it always runs
+  // the file that is open now, with its current content.
+  const runShortcutRef = useRef(runIfPossible);
+  useEffect(() => {
+    runShortcutRef.current = runIfPossible;
+  }, [runIfPossible]);
+
+  const handleEditorDidMount = useCallback((editor: editor.IStandaloneCodeEditor) => {
+    editorRef.current = editor;
+    editor.addCommand(KeyMod.CtrlCmd | KeyCode.Enter, () => runShortcutRef.current());
+  }, []);
 
   // Cleanup editor reference on unmount
   useEffect(() => {
@@ -145,11 +149,9 @@ export function CodeEditor({ onRunClick, onStopClick }: CodeEditorProps) {
     }
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
-      if (activeFile && execLanguage && !isRunning) {
-        handleRunClick();
-      }
+      runIfPossible();
     }
-  }, [handleSave, activeFile, execLanguage, isRunning, handleRunClick]);
+  }, [handleSave, runIfPossible]);
 
   // Empty state when no file is open
   if (openTabs.length === 0) {
@@ -242,6 +244,19 @@ export function CodeEditor({ onRunClick, onStopClick }: CodeEditorProps) {
                 <div className="h-4 w-px bg-border" />
               </>
             )}
+            {internet !== null && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap cursor-help">
+                    {internet ? <Globe className="h-3.5 w-3.5" /> : <GlobeLock className="h-3.5 w-3.5" />}
+                    Internet: {internet ? 'on' : 'off'}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {internet ? 'Your programs can reach the internet' : 'Your programs cannot reach the internet'}
+                </TooltipContent>
+              </Tooltip>
+            )}
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -289,6 +304,7 @@ export function CodeEditor({ onRunClick, onStopClick }: CodeEditorProps) {
             />
           ) : isNotebook && activeFile ? (
             <NotebookEditor
+              key={activeFileId} // a new editor for each file, or it keeps the cells of the last one
               fileId={activeFileId!}
               content={activeFile.content}
               onContentChange={(content) => {

@@ -39,34 +39,33 @@ This project adheres to a Code of Conduct that all contributors are expected to 
 
 ### Prerequisites
 
+- Docker 28 or newer
+- [Rust](https://rustup.rs/)
 - Node.js 20.19+ or 22.12+ (`.nvmrc` pins 24)
-- Docker (for runtime containers)
-- npm
 
 ### Setup Instructions
 
 1. **Run the setup script:**
 
    ```bash
-   ./setup.sh                 # Linux / macOS
-   .\scripts\setup.ps1        # Windows (PowerShell)
+   ./setup.sh
    ```
 
-   This will build all Docker runtime images and install dependencies.
+   This builds the Docker images, the client and the server. It is for Linux and macOS; on Windows, use WSL.
 
 2. **Start the development servers:**
 
    ```bash
-   # Terminal 1 - Backend
-   cd server && npm run dev
+   # Terminal 1 - Server
+   cd server-rust && cargo run
 
-   # Terminal 2 - Frontend
+   # Terminal 2 - Client
    cd client && npm run dev
    ```
 
 3. **Access the application:**
-   - Frontend: http://localhost:5173
-   - Backend: http://localhost:3000
+   - Client, updated as you edit: http://localhost:5173
+   - Server, with the client as it was last built: http://localhost:3000
 
 ## How to Contribute
 
@@ -125,7 +124,7 @@ We welcome code contributions! Here are areas where you can help:
 
    ```bash
    ./scripts/run-tests.sh
-   cd client && npm run lint && npm run build
+   cd client && npm run lint
    ```
 
 4. **Commit your changes** following the [commit message guidelines](#commit-message-guidelines):
@@ -157,10 +156,15 @@ We welcome code contributions! Here are areas where you can help:
 
 ## Coding Standards
 
+### Rust
+
+- `cargo fmt` and `cargo clippy --all-targets -- -D warnings` must pass
+- Errors that a user can cause get a message that says what to do
+
 ### TypeScript/JavaScript
 
 - Use TypeScript for type safety
-- Follow existing code style (ESLint in `client/`; type checking with `npx tsc --noEmit` in `server/`)
+- Follow existing code style (ESLint in `client/`)
 - Use meaningful variable and function names
 - Add comments for complex logic
 - Keep functions small and focused
@@ -185,15 +189,15 @@ const exec = async (c: string, l: string) => {
 ### File Organization
 
 - Place components in `client/src/components/`
-- Place client utilities in `client/src/lib/` and server modules in `server/src/`
-- Add tests next to the files they test with `.test.ts` or `.test.tsx` extension
+- Place client utilities in `client/src/lib/` and server modules in `server-rust/src/`
+- Add client tests next to the files they test with `.test.ts` or `.test.tsx` extension. Unit tests of the server are in the same file as the code; tests with real programs are in `server-rust/tests/`
 - Update documentation when adding new features
 
 ## Testing
 
 All contributions should include appropriate tests:
 
-### Frontend Tests
+### Client Tests
 
 ```bash
 cd client
@@ -202,21 +206,21 @@ npm test              # Watch mode
 npm run test:coverage # Coverage report
 ```
 
-### Backend Tests
+### Server Tests
 
 ```bash
-cd server
-npm test              # Run all tests
-npm test -- --coverage # With coverage
+cd server-rust
+cargo test                                      # Unit tests
+cargo build && node --test "tests/*.test.mjs"   # Real programs in Docker
 ```
 
-### Both Suites
+### Everything
 
 ```bash
 ./scripts/run-tests.sh
 ```
 
-See the [testing guide](docs/testing.md) for running single tests and load tests.
+See the [testing guide](docs/testing.md) for running single tests.
 
 ### Writing Tests
 
@@ -263,10 +267,9 @@ Closes #123
 ```
 
 ```
-fix(server): resolve memory leak in container pool
+fix(server): remove containers of users who left during a run
 
-Fixed issue where containers weren't being properly cleaned up
-after timeout, causing memory leak during high load.
+They stayed until the server was restarted.
 
 Fixes #456
 ```

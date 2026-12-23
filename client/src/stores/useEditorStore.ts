@@ -20,7 +20,7 @@ export const MAX_TOTAL_SIZE = 4 * 1024 * 1024; // 4MB total
  * See also:
  * - appendOutputToConsole() in EditorState for buffer management implementation
  * - Console.tsx for rendering with virtualization (only visible entries rendered)
- * - server/src/index.ts for output batching on the server side
+ * - server-rust/src/socket.rs for output batching on the server side
  */
 export const MAX_OUTPUT_ENTRIES_PER_CONSOLE = 2000; // Per-console limit to manage memory with multiple consoles
 

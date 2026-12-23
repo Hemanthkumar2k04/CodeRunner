@@ -25,7 +25,7 @@ struct State {
     waiting: [VecDeque<oneshot::Sender<Slot>>; 2],
 }
 
-/// The right to run one program. Dropping it lets the next one start.
+/// The right of one user to run programs. Dropping it lets the next one start.
 pub struct Slot(Arc<Inner>);
 
 pub enum Place {

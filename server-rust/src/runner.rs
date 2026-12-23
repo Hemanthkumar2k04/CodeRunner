@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     config::Limits,
     docker::{Docker, Program},
+    internet::Signs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +46,7 @@ pub enum End {
     TooMuchOutput,
 }
 
+/// Also returns whether the program seems to have missed the internet.
 pub async fn run(
     docker: &Docker,
     container: &str,
@@ -53,12 +55,13 @@ pub async fn run(
     stop: &CancellationToken,
     mut input: mpsc::Receiver<String>,
     output: mpsc::Sender<Chunk>,
-) -> Result<End> {
+) -> Result<(End, bool)> {
     if stop.is_cancelled() {
-        return Ok(End::Stopped);
+        return Ok((End::Stopped, false));
     }
     let command: Vec<_> = command.iter().map(String::as_str).collect();
     let mut program = docker.start(container, &command).await?;
+    let mut signs = Signs::default();
 
     let end = {
         let Program {
@@ -81,13 +84,10 @@ pub async fn run(
                 };
                 activity.notify_one();
                 total += bytes.len();
+                let text = decoder.decode(&bytes);
+                signs.look(&text);
                 // Waits while the reader is behind, which in turn slows the program down.
-                let _ = output
-                    .send(Chunk {
-                        source,
-                        text: decoder.decode(&bytes),
-                    })
-                    .await;
+                let _ = output.send(Chunk { source, text }).await;
                 if total > limits.output {
                     return Ok(Some(End::TooMuchOutput));
                 }
@@ -118,20 +118,21 @@ pub async fn run(
         }
     };
 
-    match end {
-        Some(end) => Ok(end),
-        None => Ok(End::Exited(docker.exit_code(&program.exec_id).await?)),
-    }
+    let end = match end {
+        Some(end) => end,
+        None => End::Exited(docker.exit_code(&program.exec_id).await?),
+    };
+    Ok((end, signs.found))
 }
 
 /// Turns bytes into text, holding back a character that is split over two pieces.
 #[derive(Default)]
-struct Decoder {
+pub struct Decoder {
     pending: Vec<u8>,
 }
 
 impl Decoder {
-    fn decode(&mut self, bytes: &[u8]) -> String {
+    pub fn decode(&mut self, bytes: &[u8]) -> String {
         self.pending.extend_from_slice(bytes);
         let mut text = String::with_capacity(self.pending.len());
         let mut incomplete = Vec::new();

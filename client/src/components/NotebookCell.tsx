@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react';
-import Editor from '@monaco-editor/react';
+import { Editor } from '@/lib/monaco';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTheme } from './theme-provider';

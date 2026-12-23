@@ -128,10 +128,10 @@ export function Console({ isMinimized, onToggleMinimize }: ConsoleProps) {
 
   const handleSendInput = useCallback(() => {
     if (inputValue.trim() && activeConsole?.isRunning) {
-      sendInput(inputValue + '\n');
+      sendInput(activeConsole.fileId, inputValue + '\n');
       setInputValue('');
     }
-  }, [inputValue, activeConsole?.isRunning, sendInput]);
+  }, [inputValue, activeConsole?.isRunning, activeConsole?.fileId, sendInput]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -431,14 +431,14 @@ export function Console({ isMinimized, onToggleMinimize }: ConsoleProps) {
                         )}
                       </div>
 
-                      {/* Hidden input - captures keyboard events */}
+                      {/* Hidden input - captures keyboard events. Tiny, as the page would scroll sideways to show it */}
                       <Input
                         ref={(el) => { consoleInputRefs.current[console.fileId] = el; }}
                         value={inputValue}
                         onChange={(e) => setInputValue(e.target.value)}
                         onKeyDown={handleKeyDown}
                         disabled={!console.isRunning}
-                        className="absolute opacity-0 pointer-events-none"
+                        className="absolute h-px w-px p-0 opacity-0 pointer-events-none"
                         aria-hidden="true"
                       />
                     </TabsContent>

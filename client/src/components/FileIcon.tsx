@@ -35,6 +35,11 @@ export function FileIcon({
   return (
     <img
       src={`/icons/${iconName}`}
+      // The library knows many more types than scripts/copy-icons.js copies
+      onError={({ currentTarget: image }) => {
+        const plain = `/icons/${isFolder ? (isOpen ? DEFAULT_FOLDER_OPENED : DEFAULT_FOLDER) : DEFAULT_FILE}`;
+        if (!image.src.endsWith(plain)) image.src = plain;
+      }}
       alt=""
       width={size}
       height={size}

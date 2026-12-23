@@ -1,34 +1,37 @@
+# For trying CodeRunner out on one computer: docker compose up --build -d
+#
+# In a lab, run the server directly on the machine instead, see README.md. In a container
+# it may not see the real addresses of the PCs, so it could not tell which ones to refuse.
+# That is why it can only be reached from this computer here.
+
 services:
-  backend:
-    build:
-      context: .
-      dockerfile: server.Dockerfile
-    container_name: coderunner-backend
+  coderunner:
+    build: .
+    container_name: coderunner
+    ports:
+      - "127.0.0.1:3101:3000"
     environment:
-      - NODE_ENV=production
-      - PORT=3100
-      - ADMIN_KEY=${ADMIN_KEY:-development_key}
+      # on or off. Change it while the server runs with:
+      # docker compose exec coderunner coderunner-server internet on
+      INTERNET: ${INTERNET:-off}
     volumes:
-      # Mount the Docker socket so the backend can spawn execution containers
+      # The server starts a container for each program
       - /var/run/docker.sock:/var/run/docker.sock
-      # Mount the runtimes directory so the backend can build language images on startup
-      - ./runtimes:/app/server/runtimes
     healthcheck:
-      test: [ "CMD", "node", "-e", "fetch('http://localhost:3100/api/health').then(r => { if (!r.ok) process.exit(1) }).catch(() => process.exit(1))" ]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 120s
+      start_period: 10s
+      start_interval: 1s
+    # Enough to remove the containers of all programs
+    stop_grace_period: 20s
     restart: unless-stopped
 
-  frontend:
-    build:
-      context: .
-      dockerfile: client.Dockerfile
-    container_name: coderunner-frontend
-    ports:
-      - "3101:80"
-    depends_on:
-      backend:
-        condition: service_healthy
-    restart: unless-stopped
+  # The images that programs run in. Compose only builds them, the server uses them.
+  python-image: { image: python-runtime, build: runtimes/python, scale: 0 }
+  javascript-image: { image: javascript-runtime, build: runtimes/javascript, scale: 0 }
+  java-image: { image: java-runtime, build: runtimes/java, scale: 0 }
+  cpp-image: { image: cpp-runtime, build: runtimes/cpp, scale: 0 }
+  postgres-image: { image: postgres-runtime, build: runtimes/postgres, scale: 0 }
+  network-image: { image: network-runtime, build: runtimes/network, scale: 0 }

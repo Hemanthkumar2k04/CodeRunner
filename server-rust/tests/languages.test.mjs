@@ -133,7 +133,7 @@ test('keeps one container per language', async () => {
 });
 
 test('runs every sample program over HTTP', async () => {
-    const folder = new URL('../../server/tests/programs/', import.meta.url);
+    const folder = new URL('programs/', import.meta.url);
     const programs = readdirSync(folder).flatMap((language) => readdirSync(new URL(`${language}/`, folder)).map((name) => ({ language, name })));
     assert.ok(programs.length > 25);
     const failed = [];
@@ -151,7 +151,7 @@ test('runs every sample program over HTTP', async () => {
 
 test('cleans up', async () => {
     client.close();
-    await until(() => server.containers().length === 0 && server.networks().length === 0, 'cleanup');
+    await until(() => server.left().length === 0, 'cleanup');
     assert.equal(await server.stop(), 0);
     assert.doesNotMatch(server.log(), /panicked|ERROR|WARN/);
 });

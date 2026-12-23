@@ -1,7 +1,7 @@
 //! Addresses for the networks of the sessions.
 //!
 //! Left to itself, Docker runs out of addresses after about 30 networks, because it
-//! gives each of them thousands. These get 32 each, which allows for 4096 networks.
+//! gives each of them thousands. These get 32 each, which allows for 3840 networks.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -10,7 +10,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::session::lock;
+use crate::{access::Network, session::lock};
 
 /// The first two numbers of an address range, such as `10.201`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +25,19 @@ impl std::str::FromStr for Pool {
     }
 }
 
-const PER_POOL: usize = 256 * 8;
+impl Pool {
+    pub fn network(self) -> Network {
+        let Self(a, b) = self;
+        Network::new([a, b, 0, 0].into(), 16).expect("a pool is a range")
+    }
+}
+
+/// How many `a.b.x.0/24` of a pool are for sessions, in eight parts each.
+const FOR_SESSIONS: usize = 240;
+const PER_POOL: usize = FOR_SESSIONS * 8;
+/// The others are for the network that leads to the internet. It takes four of them, for
+/// about 1000 users who are online at the same time.
+const INTERNETS_PER_POOL: usize = (256 - FOR_SESSIONS) / 4;
 
 pub struct Subnets {
     pools: [Pool; 2],
@@ -67,6 +79,18 @@ impl Subnets {
         lock(&self.state).by_network.remove(network);
     }
 
+    /// Subnets for the network that leads to the internet, in the order to try them.
+    pub fn internet(&self) -> impl Iterator<Item = String> {
+        let total = self.pools.len() * INTERNETS_PER_POOL;
+        let start = lock(&self.state).next;
+        (0..total).map(move |i| {
+            let index = (start + i) % total;
+            let Pool(a, b) = self.pools[index % self.pools.len()];
+            let block = index / self.pools.len();
+            format!("{a}.{b}.{}.0/22", FOR_SESSIONS + block * 4)
+        })
+    }
+
     /// Alternates between the pools, in case all of one is taken.
     fn subnet(&self, index: usize) -> String {
         let Pool(a, b) = self.pools[index % self.pools.len()];
@@ -83,17 +107,30 @@ mod tests {
 
     #[test]
     fn hands_out_every_subnet_once() {
-        let subnets = Subnets::new(POOLS, 4000).unwrap();
-        let all: HashSet<_> = (0..4096)
+        let subnets = Subnets::new(POOLS, 3000).unwrap();
+        let all: HashSet<_> = (0..3840)
             .map(|i| subnets.take(&i.to_string()).unwrap())
             .collect();
-        assert_eq!(all.len(), 4096);
-        for expected in ["10.201.0.0/27", "10.202.0.32/27", "10.202.255.224/27"] {
+        assert_eq!(all.len(), 3840);
+        for expected in ["10.201.0.0/27", "10.202.0.32/27", "10.202.239.224/27"] {
             assert!(all.contains(expected), "{expected}");
         }
         assert_eq!(subnets.take("one too many"), None);
         subnets.give_back("7");
         assert!(subnets.take("fits again").is_some());
+    }
+
+    #[test]
+    fn keeps_the_way_to_the_internet_apart_from_the_sessions() {
+        let subnets = Subnets::new(POOLS, 5).unwrap();
+        let all: HashSet<_> = subnets.internet().collect();
+        assert_eq!(all.len(), 8);
+        for expected in ["10.201.240.0/22", "10.202.252.0/22"] {
+            assert!(all.contains(expected), "{expected}");
+        }
+        for subnet in all {
+            subnet.parse::<Network>().unwrap();
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ FROM eclipse-temurin:17-jdk-alpine
 RUN java -Xshare:dump 2>/dev/null || true
 
 # Create non-root user. It must own /app to save files there. WORKDIR alone does not
-# ensure that: Docker's legacy builder, which the Compose backend uses, makes root the owner.
+# ensure that: Docker's legacy builder makes root the owner.
 RUN adduser -D runner && mkdir /app && chown runner:runner /app
 USER runner
 WORKDIR /app

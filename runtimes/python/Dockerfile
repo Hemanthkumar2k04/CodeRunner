@@ -13,7 +13,7 @@ RUN pip install --no-cache-dir \
     && rm -rf /root/.cache/pip /tmp/*
 
 # Create non-root user. It must own /app to save files there. WORKDIR alone does not
-# ensure that: Docker's legacy builder, which the Compose backend uses, makes root the owner.
+# ensure that: Docker's legacy builder makes root the owner.
 RUN useradd -m runner && mkdir /app && chown runner:runner /app
 USER runner
 WORKDIR /app

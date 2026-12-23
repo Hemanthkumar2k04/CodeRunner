@@ -1,4 +1,4 @@
-//! The Socket.IO events that the React client uses to run code.
+//! The Socket.IO events that the React client uses to run code, except for notebooks.
 //!
 //! Socketioxide calls handlers in the order in which messages arrive, but polls the
 //! futures they return on any thread. Whatever depends on the order (typed input, or
@@ -20,6 +20,7 @@ use tokio::{
 use crate::{
     files::SourceFile,
     language::Job,
+    notebook,
     runner::{Chunk, Source},
     server::Server,
     session::{RegisteredRun, Session, Visitor},
@@ -55,6 +56,12 @@ struct Failure<'a> {
     message: &'a str,
 }
 
+/// Whether programs can reach the internet.
+#[derive(Serialize)]
+struct Internet {
+    on: bool,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Stop {
@@ -75,12 +82,26 @@ pub fn connect(socket: &SocketRef, server: &Arc<Server>) {
     tracing::info!("connected: {id}");
     let session = server.open(id, Visitor::Browser);
     listen(socket, &session);
+    tokio::spawn(tell_internet(socket.clone(), session.clone()));
 
     let server = server.clone();
     socket.on_disconnect(move || async move {
         server.close(&session).await;
         tracing::info!("disconnected: {}", session.id());
     });
+}
+
+/// Tell the client now and at every change, until the user leaves.
+async fn tell_internet(socket: SocketRef, session: Arc<Session>) {
+    let mut internet = session.server.internet.subscribe();
+    loop {
+        let on = *internet.borrow_and_update();
+        emit(&socket, "internet", &Internet { on }).await;
+        tokio::select! {
+            Ok(()) = internet.changed() => {}
+            () = session.closed() => return,
+        }
+    }
 }
 
 fn listen(socket: &SocketRef, session: &Arc<Session>) {
@@ -110,9 +131,11 @@ fn listen(socket: &SocketRef, session: &Arc<Session>) {
     };
     let on_input = {
         let session = session.clone();
-        move |TryData::<String>(text)| {
-            if let Ok(text) = text {
-                session.input(text);
+        // The text, and the `session_id` of the run it is for.
+        move |TryData::<(String, String)>(data)| {
+            match data {
+                Ok((text, run_id)) => session.input(&run_id, &text),
+                Err(error) => tracing::warn!("malformed input: {error}"),
             }
             async {}
         }
@@ -129,6 +152,7 @@ fn listen(socket: &SocketRef, session: &Arc<Session>) {
     socket.on("run", on_run);
     socket.on("input", on_input);
     socket.on("stop", on_stop);
+    notebook::listen(socket, session);
 }
 
 /// Register a run, or say why it cannot start.
@@ -185,17 +209,7 @@ async fn explain(socket: &SocketRef, run_id: &str, message: &str) {
 
 /// Pass on output until the run ends.
 async fn send_output(socket: &SocketRef, run_id: &str, mut receiver: mpsc::Receiver<Chunk>) {
-    while let Some(first) = receiver.recv().await {
-        let deadline = Instant::now() + BATCH_TIME;
-        let mut size = first.text.len();
-        let mut batch = vec![first];
-        while size < BATCH_BYTES {
-            let Ok(Some(chunk)) = timeout_at(deadline, receiver.recv()).await else {
-                break;
-            };
-            size += chunk.text.len();
-            append(&mut batch, chunk);
-        }
+    while let Some(batch) = next_batch(&mut receiver).await {
         for Chunk { source, text } in &batch {
             let r#type = match source {
                 Source::Stdout => "stdout",
@@ -216,17 +230,53 @@ async fn send_output(socket: &SocketRef, run_id: &str, mut receiver: mpsc::Recei
     }
 }
 
-/// Add a chunk to a batch, joining it to the last one if both have the same source.
-fn append(batch: &mut Vec<Chunk>, chunk: Chunk) {
-    match batch.last_mut() {
-        Some(last) if last.source == chunk.source => last.text.push_str(&chunk.text),
-        _ => batch.push(chunk),
+/// Something to send to the browser.
+pub trait Piece: Sized {
+    /// In bytes, or `None` if it should not wait for more.
+    fn size(&self) -> Option<usize>;
+
+    /// Add the next piece if it simply continues this one. Otherwise, give it back.
+    fn join(&mut self, next: Self) -> Option<Self>;
+}
+
+impl Piece for Chunk {
+    fn size(&self) -> Option<usize> {
+        Some(self.text.len())
     }
+
+    fn join(&mut self, next: Self) -> Option<Self> {
+        if self.source != next.source {
+            return Some(next);
+        }
+        self.text.push_str(&next.text);
+        None
+    }
+}
+
+/// Collect pieces for a short while. `None` once there are no more.
+pub async fn next_batch<T: Piece>(receiver: &mut mpsc::Receiver<T>) -> Option<Vec<T>> {
+    let mut batch = vec![receiver.recv().await?];
+    let deadline = Instant::now() + BATCH_TIME;
+    let mut size = batch[0].size();
+    let mut total = 0;
+    while let Some(bytes) = size {
+        total += bytes;
+        if total >= BATCH_BYTES {
+            break;
+        }
+        let Ok(Some(next)) = timeout_at(deadline, receiver.recv()).await else {
+            break;
+        };
+        size = next.size();
+        let separate = batch.last_mut().and_then(|last| last.join(next));
+        batch.extend(separate);
+    }
+    Some(batch)
 }
 
 /// Send an event, waiting while the connection has too much to send already.
 /// Without the wait the library drops the event.
-async fn emit<T: Serialize>(socket: &SocketRef, event: &str, data: &T) {
+pub async fn emit<T: Serialize>(socket: &SocketRef, event: &str, data: &T) {
     while let Err(error) = socket.emit(event, data) {
         match error {
             SendError::Socket(SocketError::InternalChannelFull) => {
@@ -244,28 +294,31 @@ async fn emit<T: Serialize>(socket: &SocketRef, event: &str, data: &T) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn joins_neighbouring_output_from_the_same_source() {
+    #[tokio::test]
+    async fn joins_neighbouring_output_from_the_same_source() {
         let chunk = |source, text: &str| Chunk {
             source,
             text: text.into(),
         };
-        let mut batch = vec![chunk(Source::Stdout, "a")];
+        let (sender, mut receiver) = mpsc::channel(10);
         for next in [
+            chunk(Source::Stdout, "a"),
             chunk(Source::Stdout, "b"),
             chunk(Source::Stderr, "c"),
             chunk(Source::Stdout, "d"),
         ] {
-            append(&mut batch, next);
+            sender.send(next).await.unwrap();
         }
+        drop(sender);
         assert_eq!(
-            batch,
+            next_batch(&mut receiver).await.unwrap(),
             [
                 chunk(Source::Stdout, "ab"),
                 chunk(Source::Stderr, "c"),
                 chunk(Source::Stdout, "d")
             ]
         );
+        assert_eq!(next_batch(&mut receiver).await, None);
     }
 
     #[test]

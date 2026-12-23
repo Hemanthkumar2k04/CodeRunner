@@ -1,26 +1,6 @@
 import { io, Socket } from 'socket.io-client';
 import { useEditorStore } from '@/stores/useEditorStore';
-
-// Dynamically determine server URL:
-// 1. Use VITE_SERVER_URL env var if set
-// 2. When accessed via port 3000 directly (local dev), connect to that same origin
-// 3. Otherwise (behind Nginx), connect to the same origin — Nginx proxies /socket.io/
-const getServerUrl = (): string => {
-  if (import.meta.env.VITE_SERVER_URL) {
-    return import.meta.env.VITE_SERVER_URL;
-  }
-  const { protocol, hostname, port } = window.location;
-  // Local dev: backend is on port 3000, frontend on 5173
-  if (port === '5173' || port === '3000') {
-    const proto = protocol === 'https:' ? 'https:' : 'http:';
-    return `${proto}//${hostname}:3000`;
-  }
-  // Docker / Nginx: connect to same origin (Nginx proxies /socket.io/ → backend)
-  return window.location.origin;
-};
-
-const SERVER_URL = getServerUrl();
-console.log('[Socket] Server URL:', SERVER_URL);
+import { useServerStore } from '@/stores/useServerStore';
 
 let socket: Socket | null = null;
 let connectionPromise: Promise<void> | null = null;
@@ -30,6 +10,10 @@ const attachListeners = (sock: Socket) => {
   sock.off('output');
   sock.off('exit');
   sock.off('error');
+  sock.off('internet');
+
+  // Sent on every connection, and when it changes
+  sock.on('internet', (data: { on: boolean }) => useServerStore.setState({ internet: data.on }));
 
   sock.on('output', (data: { sessionId: string; type: 'stdout' | 'stderr'; data: string }) => {
     const store = useEditorStore.getState();
@@ -71,7 +55,8 @@ const attachListeners = (sock: Socket) => {
 
 export const connectSocket = (): Socket => {
   if (!socket) {
-    socket = io(SERVER_URL, {
+    // The server that the page came from. During development, Vite passes this on (see vite.config.ts)
+    socket = io({
       transports: ['websocket', 'polling'],
       reconnection: true,
       reconnectionAttempts: 5,
@@ -95,6 +80,7 @@ export const connectSocket = (): Socket => {
 
     socket.on('disconnect', (reason) => {
       console.log('[Socket] Disconnected:', reason);
+      useServerStore.setState({ internet: null });
     });
 
     socket.on('connect_error', (error) => {

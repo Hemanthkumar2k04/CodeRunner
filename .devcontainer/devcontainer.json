@@ -1,16 +1,18 @@
 {
   "name": "CodeRunner Dev Environment",
-  "image": "mcr.microsoft.com/devcontainers/javascript-node:20",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:24",
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {
       "moby": false
-    }
+    },
+    "ghcr.io/devcontainers/features/rust:1": {}
   },
-  "postCreateCommand": "npm install",
+  "postCreateCommand": "./setup.sh",
   "customizations": {
     "vscode": {
       "extensions": [
         "ms-azuretools.vscode-docker",
+        "rust-lang.rust-analyzer",
         "esbenp.prettier-vscode",
         "dbaeumer.vscode-eslint"
       ]

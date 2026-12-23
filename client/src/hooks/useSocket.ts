@@ -53,10 +53,12 @@ export const useSocket = () => {
     []
   );
 
-  const sendInput = useCallback((input: string) => {
+  const sendInput = useCallback((fileId: string, input: string) => {
     const socket = getSocket();
-    if (socket?.connected) {
-      socket.emit('input', input);
+    const console = useEditorStore.getState().getConsoleByFileId(fileId);
+    if (socket?.connected && console) {
+      // Several programs can run at once, so say which one this is for
+      socket.emit('input', input, console.sessionId);
     }
   }, []);
 

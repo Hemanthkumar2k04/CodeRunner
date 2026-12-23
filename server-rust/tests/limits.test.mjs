@@ -47,6 +47,25 @@ test('runs wait their turn, people before scripts', async () => {
     clients.forEach((client) => client.close());
 });
 
+test('a user waits once, not for every program', async () => {
+    const clients = [await server.open(), await server.open(), await server.open()];
+    const running = clients.slice(0, 2).map((client) => client.run(WAIT));
+    for (const run of running) await run.printed('up');
+    assert.equal((await clients[0].run('print("second")').finished()).stdout, 'second\n');
+    const late = [1, 2].map(() => clients[2].run(WAIT));
+    await until(() => late.every((run) => run.system.includes('Waiting')), 'the note that they wait');
+    // The slot is free only when both programs of a user have ended.
+    const other = clients[0].run(WAIT);
+    await other.printed('up');
+    running[0].stop();
+    await running[0].finished();
+    await sleep(500);
+    assert.deepEqual(late.map((run) => run.stdout), ['', '']);
+    other.stop();
+    for (const run of late) await run.printed('up');
+    clients.forEach((client) => client.close());
+});
+
 test('gives up after waiting too long', async () => {
     const clients = [await server.open(), await server.open(), await server.open()];
     const running = clients.slice(0, 2).map((client) => client.run(WAIT));
@@ -96,7 +115,7 @@ test('ends the program when the caller hangs up', async () => {
     await sleep(500);
     caller.abort();
     await assert.rejects(call);
-    await until(() => server.containers().length === 0 && server.networks().length === 0, 'cleanup', 6000); // before the time limit
+    await until(() => server.left().length === 0, 'cleanup', 6000); // before the time limit
 });
 
 test('removes containers that are not used for a while', async () => {
@@ -117,10 +136,10 @@ test('HTTP has a rate limit', async () => {
 });
 
 test('cleans up on shutdown, with runs in progress and in line', async () => {
-    const client = await server.open();
-    const runs = Array.from({ length: 4 }, () => client.run(WAIT));
+    const clients = await Promise.all(Array.from({ length: 4 }, () => server.open()));
+    const runs = clients.map((client) => client.run(WAIT));
     await until(() => runs.filter((run) => run.stdout).length === 2, 'two running programs');
     assert.equal(await server.stop(), 0);
-    assert.deepEqual([server.containers(), server.networks()], [[], []]);
+    assert.deepEqual(server.left(), []);
     assert.doesNotMatch(server.log(), /panicked|ERROR/);
 });
