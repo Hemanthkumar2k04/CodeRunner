@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-7 -5.5 111 111">
+  <style>@media (prefers-color-scheme: dark) { .box { fill: #fff } }</style>
+  <g transform="skewX(-14)" fill="none" stroke="#f2591f" stroke-linecap="round" stroke-linejoin="round">
+    <path class="box" d="M46 33h64v39a10 10 0 0 1-10 10H56a10 10 0 0 1-10-10z" fill="#18181b" stroke="none"/>
+    <path d="M46 34v-6a10 10 0 0 1 10-10h44a10 10 0 0 1 10 10v6z" fill="#f2591f" stroke="none"/>
+    <path d="M22 32h13M11 50h24M28 68h7" stroke-width="9"/>
+    <path d="M62 46l12 11-12 11M82 69h13" stroke-width="8"/>
+  </g>
+</svg>

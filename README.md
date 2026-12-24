@@ -1,6 +1,5 @@
 <p align="center">
-  <img width="512" height="111" alt="image" src="https://github.com/user-attachments/assets/db7696aa-0ef2-400d-84c5-a440536b3e12" />
-
+  <img src="client/public/logo.svg" width="160" alt="">
 </p>
 
 # CodeRunner
@@ -16,7 +15,7 @@ Write and run programs in the browser, for computer labs. One server on the loca
 - **Users are kept apart:** programs run in Docker containers with limits on memory, CPU, time and output, on a separate network for each user
 - **A full class at once:** when the server is busy, runs wait in a queue
 
-There are no user accounts: everybody who may open the page can use it, and files stay in the browser.
+There are no user accounts. Files are kept in the browser, and only until its tab is closed.
 
 ## Try it out
 

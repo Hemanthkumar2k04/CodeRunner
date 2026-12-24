@@ -1,7 +1,7 @@
 import { Moon, Sun, AlertTriangle, Menu, X, Github } from "lucide-react"
 import { useState, useEffect } from "react"
 import { useTheme } from "./theme-provider"
-import codeRunnerLogo from "../assets/CodeRunner.webp"
+import { Logo } from "./Logo"
 import { Button } from "@/components/ui/button"
 import {
   Tooltip,
@@ -57,11 +57,7 @@ export function ResponsiveNavbar({ onMenuClick, isMenuOpen }: ResponsiveNavbarPr
 
           {/* Brand Section */}
           <div className="flex items-center gap-2 sm:gap-3">
-            <img
-              src={codeRunnerLogo}
-              alt="CodeRunner Logo"
-              className="h-6 sm:h-8 w-auto"
-            />
+            <Logo className="h-5 sm:h-7 w-auto" />
             <div className="flex flex-col">
               <span className="font-bold text-base sm:text-lg leading-none">CodeRunner</span>
               <span className="text-[10px] sm:text-xs text-muted-foreground">Web IDE</span>
