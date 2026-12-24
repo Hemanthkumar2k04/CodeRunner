@@ -1,128 +1,28 @@
 import { describe, it, expect } from 'vitest';
+import {
+    flattenTree,
+    formatBytes,
+    generateId,
+    getDefaultEntryPoint,
+    getExtension,
+    getFileIcon,
+    getLanguageFromExtension,
+    getMonacoLanguage,
+    isDataFile,
+    isLanguageSupported,
+    sortFileNodes,
+    SUPPORTED_LANGUAGES,
+} from './file-utils';
 
-/**
- * Comprehensive tests for file-utils functions
- * Mirrors the logic from src/lib/file-utils.ts
- */
+type FileNode = Parameters<typeof flattenTree>[0][string];
 
-// Inline implementations matching the source module
-const SUPPORTED_LANGUAGES = ['python', 'javascript', 'java', 'cpp', 'sql'] as const;
-type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
-
-const extensionToLanguage: Record<string, SupportedLanguage> = {
-    '.py': 'python', '.pyw': 'python',
-    '.js': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript',
-    '.java': 'java',
-    '.cpp': 'cpp', '.cc': 'cpp', '.cxx': 'cpp', '.c++': 'cpp', '.c': 'cpp', '.h': 'cpp', '.hpp': 'cpp',
-    '.sql': 'sql',
-};
-
-const extensionToMonaco: Record<string, string> = {
-    '.py': 'python', '.pyw': 'python',
-    '.js': 'javascript', '.mjs': 'javascript', '.cjs': 'javascript', '.jsx': 'javascript',
-    '.ts': 'typescript', '.tsx': 'typescript',
-    '.java': 'java',
-    '.c': 'c', '.cpp': 'cpp', '.cc': 'cpp', '.cxx': 'cpp', '.c++': 'cpp', '.h': 'c', '.hpp': 'cpp',
-    '.html': 'html', '.htm': 'html', '.css': 'css', '.scss': 'scss', '.less': 'less',
-    '.json': 'json', '.xml': 'xml',
-    '.md': 'markdown', '.yaml': 'yaml', '.yml': 'yaml',
-    '.sql': 'sql', '.sh': 'shell', '.bash': 'shell', '.txt': 'plaintext',
-    '.ipynb': 'json',
-};
-
-const extensionToIcon: Record<string, string> = {
-    '.py': '🐍', '.js': '📜', '.ts': '📘', '.jsx': '⚛️', '.tsx': '⚛️',
-    '.java': '☕', '.cpp': '⚙️', '.c': '⚙️', '.h': '📋', '.hpp': '📋',
-    '.sql': '🗄️', '.html': '🌐', '.css': '🎨', '.json': '📦',
-    '.md': '📝', '.txt': '📄', '.ipynb': '📓',
-};
-
-function getExtension(filename: string): string {
-    const lastDot = filename.lastIndexOf('.');
-    if (lastDot === -1 || lastDot === 0) return '';
-    return filename.slice(lastDot).toLowerCase();
-}
-
-function getLanguageFromExtension(filename: string): SupportedLanguage | null {
-    const ext = getExtension(filename);
-    return extensionToLanguage[ext] || null;
-}
-
-function getMonacoLanguage(filename: string): string {
-    const ext = getExtension(filename);
-    return extensionToMonaco[ext] || 'plaintext';
-}
-
-function getFileIcon(filename: string): string {
-    const ext = getExtension(filename);
-    return extensionToIcon[ext] || '📄';
-}
-
-function generateId(): string {
-    return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-}
-
-function formatBytes(bytes: number): string {
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
-}
-
-interface FileNode {
-    id: string;
-    name: string;
-    isFolder: boolean;
-    children: string[];
-}
-
-function flattenTree(files: Record<string, FileNode>, rootIds: string[]): FileNode[] {
-    const result: FileNode[] = [];
-    const traverse = (ids: string[]) => {
-        for (const id of ids) {
-            const node = files[id];
-            if (!node) continue;
-            if (node.isFolder) {
-                traverse(node.children);
-            } else {
-                result.push(node);
-            }
-        }
-    };
-    traverse(rootIds);
-    return result;
-}
-
-function sortFileNodes(ids: string[], files: Record<string, FileNode>): string[] {
-    return [...ids].sort((a, b) => {
-        const nodeA = files[a];
-        const nodeB = files[b];
-        if (!nodeA || !nodeB) return 0;
-        if (nodeA.isFolder && !nodeB.isFolder) return -1;
-        if (!nodeA.isFolder && nodeB.isFolder) return 1;
-        return nodeA.name.localeCompare(nodeB.name);
-    });
-}
-
-function isLanguageSupported(language: string | null): language is SupportedLanguage {
-    return language !== null && SUPPORTED_LANGUAGES.includes(language as SupportedLanguage);
-}
-
-function isDataFile(filename: string): boolean {
-    const ext = getExtension(filename).toLowerCase();
-    return ['.csv', '.json', '.yaml', '.yml', '.txt', '.xml'].includes(ext);
-}
-
-function getDefaultEntryPoint(language: SupportedLanguage): string {
-    switch (language) {
-        case 'python': return 'main.py';
-        case 'javascript': return 'index.js';
-        case 'java': return 'Main.java';
-        case 'cpp': return 'main.cpp';
-        case 'sql': return 'queries.sql';
-    }
-}
+const node = (node: Pick<FileNode, 'id' | 'name' | 'isFolder' | 'children'>): FileNode => ({
+    path: node.name,
+    content: '',
+    parentId: null,
+    isModified: false,
+    ...node,
+});
 
 describe('File Utils Tests', () => {
     describe('getExtension', () => {
@@ -285,8 +185,8 @@ describe('File Utils Tests', () => {
     describe('flattenTree', () => {
         it('should return files from root', () => {
             const files: Record<string, FileNode> = {
-                f1: { id: 'f1', name: 'main.py', isFolder: false, children: [] },
-                f2: { id: 'f2', name: 'test.py', isFolder: false, children: [] },
+                f1: node({ id: 'f1', name: 'main.py', isFolder: false, children: [] }),
+                f2: node({ id: 'f2', name: 'test.py', isFolder: false, children: [] }),
             };
             const result = flattenTree(files, ['f1', 'f2']);
             expect(result).toHaveLength(2);
@@ -294,9 +194,9 @@ describe('File Utils Tests', () => {
 
         it('should recurse into folders', () => {
             const files: Record<string, FileNode> = {
-                dir1: { id: 'dir1', name: 'src', isFolder: true, children: ['f1'] },
-                f1: { id: 'f1', name: 'main.py', isFolder: false, children: [] },
-                f2: { id: 'f2', name: 'readme.md', isFolder: false, children: [] },
+                dir1: node({ id: 'dir1', name: 'src', isFolder: true, children: ['f1'] }),
+                f1: node({ id: 'f1', name: 'main.py', isFolder: false, children: [] }),
+                f2: node({ id: 'f2', name: 'readme.md', isFolder: false, children: [] }),
             };
             const result = flattenTree(files, ['dir1', 'f2']);
             expect(result).toHaveLength(2);
@@ -306,7 +206,7 @@ describe('File Utils Tests', () => {
 
         it('should exclude folders from results', () => {
             const files: Record<string, FileNode> = {
-                dir1: { id: 'dir1', name: 'src', isFolder: true, children: [] },
+                dir1: node({ id: 'dir1', name: 'src', isFolder: true, children: [] }),
             };
             expect(flattenTree(files, ['dir1'])).toHaveLength(0);
         });
@@ -321,9 +221,9 @@ describe('File Utils Tests', () => {
 
         it('should handle deeply nested folders', () => {
             const files: Record<string, FileNode> = {
-                d1: { id: 'd1', name: 'a', isFolder: true, children: ['d2'] },
-                d2: { id: 'd2', name: 'b', isFolder: true, children: ['f1'] },
-                f1: { id: 'f1', name: 'deep.py', isFolder: false, children: [] },
+                d1: node({ id: 'd1', name: 'a', isFolder: true, children: ['d2'] }),
+                d2: node({ id: 'd2', name: 'b', isFolder: true, children: ['f1'] }),
+                f1: node({ id: 'f1', name: 'deep.py', isFolder: false, children: [] }),
             };
             const result = flattenTree(files, ['d1']);
             expect(result).toHaveLength(1);
@@ -334,8 +234,8 @@ describe('File Utils Tests', () => {
     describe('sortFileNodes', () => {
         it('should sort folders before files', () => {
             const files: Record<string, FileNode> = {
-                f1: { id: 'f1', name: 'main.py', isFolder: false, children: [] },
-                dir1: { id: 'dir1', name: 'src', isFolder: true, children: [] },
+                f1: node({ id: 'f1', name: 'main.py', isFolder: false, children: [] }),
+                dir1: node({ id: 'dir1', name: 'src', isFolder: true, children: [] }),
             };
             const sorted = sortFileNodes(['f1', 'dir1'], files);
             expect(sorted).toEqual(['dir1', 'f1']);
@@ -343,8 +243,8 @@ describe('File Utils Tests', () => {
 
         it('should sort alphabetically within same type', () => {
             const files: Record<string, FileNode> = {
-                f1: { id: 'f1', name: 'beta.py', isFolder: false, children: [] },
-                f2: { id: 'f2', name: 'alpha.py', isFolder: false, children: [] },
+                f1: node({ id: 'f1', name: 'beta.py', isFolder: false, children: [] }),
+                f2: node({ id: 'f2', name: 'alpha.py', isFolder: false, children: [] }),
             };
             const sorted = sortFileNodes(['f1', 'f2'], files);
             expect(sorted).toEqual(['f2', 'f1']);
@@ -357,8 +257,8 @@ describe('File Utils Tests', () => {
 
         it('should sort folders alphabetically', () => {
             const files: Record<string, FileNode> = {
-                d1: { id: 'd1', name: 'utils', isFolder: true, children: [] },
-                d2: { id: 'd2', name: 'components', isFolder: true, children: [] },
+                d1: node({ id: 'd1', name: 'utils', isFolder: true, children: [] }),
+                d2: node({ id: 'd2', name: 'components', isFolder: true, children: [] }),
             };
             const sorted = sortFileNodes(['d1', 'd2'], files);
             expect(sorted).toEqual(['d2', 'd1']);

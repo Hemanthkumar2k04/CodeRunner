@@ -50,10 +50,6 @@ a.out
 .classpath
 .settings/
 
-# Temp documentation
-IMPLEMENTATION.md
-CLEANUP_IMPROVEMENTS.md
-
 # Coverage
 coverage/
 .nyc_output/

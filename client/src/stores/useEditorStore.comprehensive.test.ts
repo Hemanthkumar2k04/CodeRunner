@@ -1,227 +1,17 @@
 import { describe, it, expect, beforeEach } from 'vitest';
+import {
+    isValidFileName,
+    MAX_FILE_SIZE,
+    MAX_OUTPUT_ENTRIES_PER_CONSOLE,
+    MAX_TOTAL_SIZE,
+    useEditorStore,
+} from './useEditorStore';
 
-/**
- * Comprehensive tests for the EditorStore (Zustand store)
- * 
- * Tests the store logic by mirroring the actual store's implementation.
- * Due to rolldown-vite SSR transform incompatibility with vitest,
- * we cannot directly import the store module. Instead, we test the
- * core logic patterns that the store implements.
- */
-
-// Constants matching the source
-const MAX_FILE_SIZE = 500 * 1024;
-const MAX_TOTAL_SIZE = 4 * 1024 * 1024;
-const MAX_OUTPUT_ENTRIES_PER_CONSOLE = 2000;
-
-// File validation function from the store
-const isValidFileName = (name: string): boolean => {
-    const invalidChars = /[<>:"/\\|?*\x00-\x1f]/;
-    const reservedNames = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
-    return name.length > 0 && name.length <= 255 && !invalidChars.test(name) && !reservedNames.test(name);
-};
-
-interface FileNode {
-    id: string;
-    name: string;
-    path: string;
-    content: string;
-    isFolder: boolean;
-    children: string[];
-    parentId: string | null;
-    isModified: boolean;
-}
-
-interface OutputEntry {
-    type: 'stdout' | 'stderr' | 'system';
-    data: string;
-    timestamp: number;
-}
-
-interface ConsoleState {
-    fileId: string;
-    filePath: string;
-    output: OutputEntry[];
-    isRunning: boolean;
-    sessionId: string | null;
-    createdAt: number;
-    executionTime: number | null;
-}
-
-// Simple state management for testing (mirrors Zustand store logic)
-function createTestStore() {
-    let files: Record<string, FileNode> = {};
-    let rootIds: string[] = [];
-    let activeFileId: string | null = null;
-    let openTabs: string[] = [];
-    let consoles: Record<string, ConsoleState> = {};
-    let activeConsoleId: string | null = null;
-    let selectedFilesForRun: string[] = [];
-
-    const generateId = (): string => `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-
-    return {
-        getState: () => ({ files, rootIds, activeFileId, openTabs, consoles, activeConsoleId, selectedFilesForRun }),
-        reset: () => { files = {}; rootIds = []; activeFileId = null; openTabs = []; consoles = {}; activeConsoleId = null; selectedFilesForRun = []; },
-
-        addFile: (name: string, parentId: string | null) => {
-            if (!isValidFileName(name)) return { success: false, error: 'Invalid file name' };
-
-            const siblings = parentId ? files[parentId]?.children || [] : rootIds;
-            if (siblings.some(id => files[id]?.name === name)) return { success: false, error: 'A file with this name already exists' };
-
-            const id = generateId();
-            const parentPath = parentId ? files[parentId]?.path || '' : '';
-            const path = parentPath ? `${parentPath}/${name}` : name;
-
-            files[id] = { id, name, path, content: '', isFolder: false, children: [], parentId, isModified: false };
-            if (parentId && files[parentId]) {
-                files[parentId] = { ...files[parentId], children: [...files[parentId].children, id] };
-            } else {
-                rootIds = [...rootIds, id];
-            }
-            activeFileId = id;
-            if (!openTabs.includes(id)) openTabs = [...openTabs, id];
-            return { success: true, id };
-        },
-
-        addFolder: (name: string, parentId: string | null) => {
-            if (!isValidFileName(name)) return { success: false, error: 'Invalid folder name' };
-
-            const siblings = parentId ? files[parentId]?.children || [] : rootIds;
-            if (siblings.some(id => files[id]?.name === name)) return { success: false, error: 'A folder with this name already exists' };
-
-            const id = generateId();
-            const parentPath = parentId ? files[parentId]?.path || '' : '';
-            const path = parentPath ? `${parentPath}/${name}` : name;
-
-            files[id] = { id, name, path, content: '', isFolder: true, children: [], parentId, isModified: false };
-            if (parentId && files[parentId]) {
-                files[parentId] = { ...files[parentId], children: [...files[parentId].children, id] };
-            } else {
-                rootIds = [...rootIds, id];
-            }
-            return { success: true, id };
-        },
-
-        updateContent: (id: string, content: string) => {
-            const fileSize = new Blob([content]).size;
-            if (fileSize > MAX_FILE_SIZE) return { success: false, error: `File size exceeds limit of ${MAX_FILE_SIZE / 1024}KB` };
-            if (!files[id]) return { success: false, error: 'File not found' };
-
-            const currentSize = new Blob([files[id].content]).size;
-            const totalSize = Object.values(files).reduce((t, f) => t + new Blob([f.content]).size, 0) - currentSize + fileSize;
-            if (totalSize > MAX_TOTAL_SIZE) return { success: false, error: `Total workspace size exceeds limit` };
-
-            files[id] = { ...files[id], content, isModified: false };
-            return { success: true };
-        },
-
-        deleteNode: (id: string) => {
-            const node = files[id];
-            if (!node) return;
-
-            const idsToDelete = [id];
-            const collectChildren = (nodeId: string) => {
-                const n = files[nodeId];
-                if (n?.isFolder) n.children.forEach(cId => { idsToDelete.push(cId); collectChildren(cId); });
-            };
-            collectChildren(id);
-
-            idsToDelete.forEach(delId => delete files[delId]);
-            if (node.parentId && files[node.parentId]) {
-                files[node.parentId] = { ...files[node.parentId], children: files[node.parentId].children.filter(c => c !== id) };
-            } else {
-                rootIds = rootIds.filter(r => r !== id);
-            }
-            openTabs = openTabs.filter(t => !idsToDelete.includes(t));
-            if (idsToDelete.includes(activeFileId || '')) activeFileId = openTabs[0] || null;
-            selectedFilesForRun = selectedFilesForRun.filter(f => !idsToDelete.includes(f));
-            idsToDelete.forEach(delId => delete consoles[delId]);
-            if (idsToDelete.includes(activeConsoleId || '')) activeConsoleId = Object.keys(consoles)[0] || null;
-        },
-
-        renameNode: (id: string, newName: string) => {
-            if (!isValidFileName(newName)) return { success: false, error: 'Invalid name' };
-            if (!files[id]) return { success: false, error: 'File not found' };
-
-            const siblings = files[id].parentId ? files[files[id].parentId!]?.children || [] : rootIds;
-            if (siblings.some(sId => sId !== id && files[sId]?.name === newName)) return { success: false, error: 'A file with this name already exists' };
-
-            const parentPath = files[id].parentId ? files[files[id].parentId!]?.path || '' : '';
-            const newPath = parentPath ? `${parentPath}/${newName}` : newName;
-            files[id] = { ...files[id], name: newName, path: newPath };
-            return { success: true };
-        },
-
-        openTab: (id: string) => {
-            if (!openTabs.includes(id)) openTabs = [...openTabs, id];
-            activeFileId = id;
-        },
-
-        closeTab: (id: string) => {
-            const closedIndex = openTabs.indexOf(id);
-            openTabs = openTabs.filter(t => t !== id);
-            if (activeFileId === id) activeFileId = openTabs[Math.min(closedIndex, openTabs.length - 1)] || null;
-        },
-
-        setActiveFile: (id: string | null) => { activeFileId = id; },
-
-        toggleFileForRun: (id: string) => {
-            selectedFilesForRun = selectedFilesForRun.includes(id) ? selectedFilesForRun.filter(f => f !== id) : [...selectedFilesForRun, id];
-        },
-
-        setSelectedFilesForRun: (ids: string[]) => { selectedFilesForRun = ids; },
-
-        createConsole: (fileId: string, filePath: string, sessionId: string) => {
-            const existing = consoles[fileId];
-            consoles[fileId] = {
-                fileId, filePath, output: [], isRunning: true, sessionId,
-                createdAt: existing?.createdAt ?? Date.now(), executionTime: null,
-            };
-            activeConsoleId = fileId;
-        },
-
-        deleteConsole: (fileId: string) => {
-            delete consoles[fileId];
-            if (activeConsoleId === fileId) activeConsoleId = Object.keys(consoles)[0] || null;
-        },
-
-        clearConsole: (fileId: string) => {
-            if (consoles[fileId]) consoles[fileId] = { ...consoles[fileId], output: [] };
-        },
-
-        appendOutput: (fileId: string, entry: Omit<OutputEntry, 'timestamp'>) => {
-            if (!consoles[fileId]) return;
-            let newOutput = [...consoles[fileId].output, { ...entry, timestamp: Date.now() }];
-            if (newOutput.length > MAX_OUTPUT_ENTRIES_PER_CONSOLE) newOutput = newOutput.slice(-MAX_OUTPUT_ENTRIES_PER_CONSOLE);
-            consoles[fileId] = { ...consoles[fileId], output: newOutput };
-        },
-
-        setConsoleRunning: (fileId: string, running: boolean) => {
-            if (consoles[fileId]) consoles[fileId] = { ...consoles[fileId], isRunning: running };
-        },
-
-        setConsoleExecutionTime: (fileId: string, time: number) => {
-            if (consoles[fileId]) consoles[fileId] = { ...consoles[fileId], executionTime: time };
-        },
-
-        getAllFiles: () => Object.values(files).filter(f => !f.isFolder),
-        getTotalSize: () => Object.values(files).reduce((t, f) => t + new Blob([f.content]).size, 0),
-        getFilesForExecution: () => {
-            return selectedFilesForRun
-                .map(id => files[id])
-                .filter((f): f is FileNode => f !== undefined && !f.isFolder)
-                .map(f => ({ name: f.name, content: f.content, toBeExec: f.id === activeFileId }));
-        },
-    };
-}
+const store = { ...useEditorStore.getInitialState(), getState: useEditorStore.getState };
 
 describe('Editor Store Tests', () => {
-    let store: ReturnType<typeof createTestStore>;
-
     beforeEach(() => {
-        store = createTestStore();
+        useEditorStore.setState(useEditorStore.getInitialState(), true);
     });
 
     describe('constants', () => {
@@ -506,15 +296,15 @@ describe('Editor Store Tests', () => {
 
         it('should clear console output', () => {
             store.createConsole(fileId, 'main.py', 'session-1');
-            store.appendOutput(fileId, { type: 'stdout', data: 'hello' });
+            store.appendOutputToConsole(fileId, { type: 'stdout', data: 'hello' });
             store.clearConsole(fileId);
             expect(store.getState().consoles[fileId].output).toHaveLength(0);
         });
 
         it('should append output to console', () => {
             store.createConsole(fileId, 'main.py', 'session-1');
-            store.appendOutput(fileId, { type: 'stdout', data: 'line 1' });
-            store.appendOutput(fileId, { type: 'stderr', data: 'error' });
+            store.appendOutputToConsole(fileId, { type: 'stdout', data: 'line 1' });
+            store.appendOutputToConsole(fileId, { type: 'stderr', data: 'error' });
             const output = store.getState().consoles[fileId].output;
             expect(output).toHaveLength(2);
             expect(output[0].type).toBe('stdout');
@@ -524,7 +314,7 @@ describe('Editor Store Tests', () => {
         it('should enforce max output entries per console', () => {
             store.createConsole(fileId, 'main.py', 'session-1');
             for (let i = 0; i < MAX_OUTPUT_ENTRIES_PER_CONSOLE + 100; i++) {
-                store.appendOutput(fileId, { type: 'stdout', data: `line ${i}` });
+                store.appendOutputToConsole(fileId, { type: 'stdout', data: `line ${i}` });
             }
             expect(store.getState().consoles[fileId].output.length).toBeLessThanOrEqual(MAX_OUTPUT_ENTRIES_PER_CONSOLE);
         });

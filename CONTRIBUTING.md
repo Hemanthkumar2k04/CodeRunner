@@ -225,7 +225,7 @@ See the [testing guide](docs/testing.md) for running single tests.
 ### Writing Tests
 
 - Write unit tests for all new functions
-- Import the code under test. The existing client tests exercise copies of the logic, so don't use them as a template
+- Import the code under test, never a copy of it
 - Add tests for new endpoints
 - Ensure test coverage remains high
 - Test edge cases and error scenarios

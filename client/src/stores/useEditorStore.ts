@@ -107,7 +107,7 @@ const getFileSize = (content: string): number => {
   return new Blob([content]).size;
 };
 
-const isValidFileName = (name: string): boolean => {
+export const isValidFileName = (name: string): boolean => {
   // Check for invalid characters and reserved names
   const invalidChars = /[<>:"/\\|?*\x00-\x1f]/;
   const reservedNames = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
