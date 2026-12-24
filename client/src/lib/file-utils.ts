@@ -114,6 +114,19 @@ export function getMonacoLanguage(filename: string): string {
   return extensionToMonaco[ext] || 'plaintext';
 }
 
+const LANGUAGE_NAMES: Record<string, string> = {
+  python: 'Python', javascript: 'JavaScript', typescript: 'TypeScript', java: 'Java', c: 'C', cpp: 'C++', html: 'HTML', css: 'CSS',
+  scss: 'SCSS', less: 'Less', json: 'JSON', xml: 'XML', markdown: 'Markdown', yaml: 'YAML', sql: 'SQL', shell: 'Shell', plaintext: 'Text',
+};
+
+/**
+ * The language of a file for the user
+ */
+export function describeLanguage(filename: string): string {
+  if (getExtension(filename) === '.ipynb') return 'Notebook';
+  return LANGUAGE_NAMES[getMonacoLanguage(filename)];
+}
+
 /**
  * Get file extension from filename
  */

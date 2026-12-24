@@ -38,7 +38,7 @@ int main() { std::string word; std::ifstream("data.txt") >> word; std::cout << w
 });
 
 test('C with typed input, and what the compiler says', async () => {
-    const run = client.run('#include <stdio.h>\nint main(void) { int n; printf("n? "); fflush(stdout); scanf("%d", &n); printf("%d\\n", n * 2); return n; }', { language: 'cpp', path: 'main.c' });
+    const run = client.run('#include <stdio.h>\nint main(void) { int n; printf("n? "); scanf("%d", &n); printf("%d\\n", n * 2); return n; }', { language: 'cpp', path: 'main.c' });
     await run.printed('n? ');
     client.input('21\n');
     await run.finished();
@@ -52,6 +52,7 @@ test('C with typed input, and what the compiler says', async () => {
 
 test('every language can ask for input', async () => {
     const programs = [
+        ['cpp', 'main.cpp', '#include <cstdio>\nint main() { char s[9]; printf("Name: "); scanf("%8s", s); printf("Hi %s\\n", s); }'],
         ['javascript', 'main.js', 'const rl = require("readline").createInterface(process.stdin); process.stdout.write("Name: "); rl.once("line", (l) => { console.log("Hi " + l); rl.close(); })'],
         ['javascript', 'main.js', 'const rl = require("readline").createInterface({ input: process.stdin }); process.stdout.write("Name: "); rl.on("line", (l) => { console.log("Hi " + l); rl.close(); })'],
         ['javascript', 'main.js', 'process.stdout.write("Name: "); process.stdin.once("data", (d) => { process.stdin.pause(); setTimeout(() => { process.stdout.write("Hi "); process.stdout.write(d); }, 100); })'],

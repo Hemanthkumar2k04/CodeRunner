@@ -236,7 +236,7 @@ function EditorPage() {
           {/* Console */}
           <div
             className={cn(
-              "border-t overflow-hidden transition-all duration-500 ease-in-out",
+              "overflow-hidden transition-all duration-500 ease-in-out",
               isConsoleMinimized
                 ? "flex-[0_0_2.5rem]"
                 : "flex-[3_1_60%]"

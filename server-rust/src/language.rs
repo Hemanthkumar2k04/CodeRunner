@@ -16,8 +16,15 @@ pub enum Language {
 // Scripts for `sh -c`. File names only reach them as arguments, never as part of the
 // script. What the compilers produce goes to /tmp, away from the user's own files.
 
-const C: &str = r#"gcc -o /tmp/program "$@" && exec /tmp/program"#;
-const CPP: &str = r#"g++ -o /tmp/program "$@" && exec /tmp/program"#;
+/// `$0` is the compiler. Without a terminal, C keeps what `printf` writes until there is a lot
+/// of it or the program ends. The extra file changes that, as nobody would see a prompt before
+/// the input, or what was written before a crash.
+const C_OR_CPP: &str = r#"
+cat > /tmp/start.c <<'END'
+#include <stdio.h>
+__attribute__((constructor)) static void start(void) { setvbuf(stdout, NULL, _IONBF, 0); }
+END
+"$0" -o /tmp/program "$@" /tmp/start.c && exec /tmp/program"#;
 
 /// `$0` is the file to run. Without the preloaded script, Node.js never exits if a program
 /// closes its input while handling a line, as programs that use `readline` do. The script
@@ -101,15 +108,15 @@ impl Language {
             }
             // The folder of the file only, as folders below it often hold other programs.
             Self::Cpp => {
-                let (script, extensions): (_, &[_]) = match entry.extension() {
-                    "c" => (C, &["c"]),
-                    _ => (CPP, &["cpp", "cc", "cxx"]),
+                let (compiler, extensions): (_, &[_]) = match entry.extension() {
+                    "c" => ("gcc", &["c"]),
+                    _ => ("g++", &["cpp", "cc", "cxx"]),
                 };
                 let sources = files.iter().filter(|file| {
                     extensions.contains(&file.extension()) && file.folder() == entry.folder()
                 });
                 let sources = sources.map(|file| file.path.as_str()).collect();
-                shell(script, "sh", sources)
+                shell(C_OR_CPP, compiler, sources)
             }
         }
     }
@@ -189,11 +196,11 @@ mod tests {
         ]
         .map(|p| (p, ""));
         let run = |path| arguments("cpp", &[&[(path, "")], others.as_slice()].concat());
-        assert_eq!(run("a.cpp"), ["sh", "a.cpp", "b.cpp"]);
-        assert_eq!(run("a.c"), ["sh", "a.c", "c.c"]);
+        assert_eq!(run("a.cpp"), ["g++", "a.cpp", "b.cpp"]);
+        assert_eq!(run("a.c"), ["gcc", "a.c", "c.c"]);
         assert_eq!(
             run("lab/a.cpp"),
-            ["sh", "lab/a.cpp", "lab/main.cpp", "lab/x.cc"]
+            ["g++", "lab/a.cpp", "lab/main.cpp", "lab/x.cc"]
         );
     }
 

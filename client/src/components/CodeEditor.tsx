@@ -8,7 +8,7 @@ import { useTheme } from './theme-provider';
 import { useEditorStore } from '@/stores/useEditorStore';
 import type { EditorState } from '@/stores/useEditorStore';
 import { useServerStore } from '@/stores/useServerStore';
-import { getMonacoLanguage, getLanguageFromExtension, formatBytes, getFileSize } from '@/lib/file-utils';
+import { describeLanguage, getMonacoLanguage, getLanguageFromExtension, formatBytes, getFileSize } from '@/lib/file-utils';
 import { isNotebookFile } from '@/lib/notebook-utils';
 import { NotebookEditor } from './NotebookEditor';
 import { FilePreview } from './FilePreview';
@@ -234,7 +234,7 @@ export function CodeEditor({ onRunClick, onStopClick }: CodeEditorProps) {
               <>
                 <div className="flex items-center gap-2">
                   <Badge variant="secondary" className="text-xs font-medium px-2 py-0.5">
-                    {language}
+                    {describeLanguage(activeFile.name)}
                   </Badge>
                   <div className="h-4 w-px bg-border" />
                   <span className="text-xs text-muted-foreground font-mono">

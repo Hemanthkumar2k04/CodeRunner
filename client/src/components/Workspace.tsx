@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useEditorStore } from '@/stores/useEditorStore';
 import type { EditorState } from '@/stores/useEditorStore';
+import { useSelectedNode } from '@/hooks/useSelectedNode';
 import { sortFileNodes } from '@/lib/file-utils';
 import { FileIcon } from '@/components/FileIcon';
 import { Button } from '@/components/ui/button';
@@ -82,7 +83,8 @@ function FileTreeNode({ nodeId, depth, onContextAction, selectedNodeId, onSelect
 
   if (!node) return null;
 
-  const handleClick = () => {
+  const handleClick = (event: React.MouseEvent) => {
+    event.stopPropagation(); // around the names, a click means the top level
     onSelectNode(nodeId);
 
     if (node.isFolder) {
@@ -104,7 +106,7 @@ function FileTreeNode({ nodeId, depth, onContextAction, selectedNodeId, onSelect
           'hover:bg-sidebar-accent/70',
           selectedNodeId === node.id
             ? 'bg-sidebar-accent text-sidebar-accent-foreground shadow-sm'
-            : !selectedNodeId && isActive && !node.isFolder && 'bg-sidebar-accent/50 text-sidebar-accent-foreground'
+            : isActive && !node.isFolder && 'bg-sidebar-accent/50 text-sidebar-accent-foreground'
         )}
         style={{ paddingLeft: `${depth * 16 + 8}px` }}
         onClick={handleClick}
@@ -208,7 +210,7 @@ export function Workspace({ onCollapse }: WorkspaceProps) {
   const renameNode = useEditorStore((state: EditorState) => state.renameNode);
   const uploadFiles = useEditorStore((state: EditorState) => state.uploadFiles);
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedNodeId, setSelectedNodeId] = useSelectedNode();
   const [dialogState, setDialogState] = useState<DialogState>({
     type: null,
     parentId: null,
@@ -385,11 +387,12 @@ export function Workspace({ onCollapse }: WorkspaceProps) {
   };
 
   const getDialogDescription = () => {
+    const folder = dialogState.parentId ? ` in ${files[dialogState.parentId]?.path}` : '';
     switch (dialogState.type) {
       case 'newFile':
-        return 'Enter a name for the new file';
+        return `Enter a name for the new file${folder}`;
       case 'newFolder':
-        return 'Enter a name for the new folder';
+        return `Enter a name for the new folder${folder}`;
       case 'rename':
         return 'Enter the new name';
       default:
@@ -492,7 +495,7 @@ export function Workspace({ onCollapse }: WorkspaceProps) {
         </div>
 
         {/* File Tree */}
-        <ScrollArea className="flex-1">
+        <ScrollArea className="flex-1" onClick={() => setSelectedNodeId(null)}>
           <div className="py-3 px-2">
             {sortedRootIds.length === 0 ? (
               <div className="px-3 py-12 text-center space-y-4">

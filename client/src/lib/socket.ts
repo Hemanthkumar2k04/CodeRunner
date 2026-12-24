@@ -32,7 +32,8 @@ const attachListeners = (sock: Socket) => {
         data: `\n[Process exited with code ${data.code}]`,
       });
       store.setConsoleRunning(consoleState.fileId, false);
-      if (data.executionTime !== undefined) {
+      // If it had to wait for someone to type, or was stopped, the time says nothing about the program
+      if (data.executionTime !== undefined && data.code !== -1 && !consoleState.hasInput) {
         store.setConsoleExecutionTime(consoleState.fileId, data.executionTime);
       }
     }

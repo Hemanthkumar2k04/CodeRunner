@@ -1,5 +1,6 @@
 import { useEffect, useCallback } from 'react';
 import { connectSocket, disconnectSocket, getSocket, waitForConnection, isConnected } from '@/lib/socket';
+import { describeLanguage } from '@/lib/file-utils';
 import { useEditorStore } from '@/stores/useEditorStore';
 
 interface ExecutionFile {
@@ -44,7 +45,7 @@ export const useSocket = () => {
       const socket = getSocket();
       store.appendOutputToConsole(fileId, {
         type: 'system',
-        data: `[Running ${language} code...]\n`,
+        data: `[Running ${describeLanguage(filePath)} code...]\n`,
       });
 
       console.log('[useSocket] Emitting run event:', { sessionId, language, files });
@@ -53,13 +54,16 @@ export const useSocket = () => {
     []
   );
 
-  const sendInput = useCallback((fileId: string, input: string) => {
+  /** Send whole lines to a program. Returns whether that was possible. */
+  const sendInput = useCallback((fileId: string, input: string): boolean => {
     const socket = getSocket();
-    const console = useEditorStore.getState().getConsoleByFileId(fileId);
-    if (socket?.connected && console) {
-      // Several programs can run at once, so say which one this is for
-      socket.emit('input', input, console.sessionId);
-    }
+    const store = useEditorStore.getState();
+    const console = store.getConsoleByFileId(fileId);
+    if (!socket?.connected || !console?.isRunning) return false;
+    // Several programs can run at once, so say which one this is for
+    socket.emit('input', input, console.sessionId);
+    store.appendTypedToConsole(fileId, input);
+    return true;
   }, []);
 
   const stopCode = useCallback((fileId: string) => {

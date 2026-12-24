@@ -169,8 +169,66 @@ else {
         }
     });
 
+    /** What the console shows, without empty lines. */
+    const lines = () => page.evaluate('document.querySelector("main [role=tabpanel] > div").innerText.split("\\n").filter(Boolean)');
+    const input = '[aria-label="Input for the program"]';
+
+    test('the console shows what was typed for a program', async () => {
+        await page.file('ask.py', 'name = input("Student: ")\nprint("Hello", name)\nnumbers = [input() for _ in range(3)]\nprint(numbers, input("Age: "))\nraise SystemExit(3)');
+        await page.key('Enter', { ctrl: true });
+        await page.shows({ js: `document.querySelector('${input}')?.parentElement.parentElement.innerText.includes('Student: ')` });
+        await page.click('main [role=tabpanel] > div');
+        // Not with a key for each letter, as with a phone or an input method.
+        for (const letter of 'Ananya') await page.type(letter);
+        await page.key('Enter');
+        await page.shows('Hello Ananya');
+        await page.type('1\n2\n');
+        await page.key('Enter');
+        await page.shows('Age: ');
+        await page.type('20');
+        await page.picture('console-input');
+        await page.key('Enter');
+        await page.shows('[Process exited with code 3]');
+        const expected = ['Student: Ananya', 'Hello Ananya', '1', '2', "Age: 20", "['1', '2', ''] 20", '[Process exited with code 3]'];
+        assert.deepEqual((await lines()).slice(-expected.length), expected);
+        // How long it took says more about the user.
+        assert.equal(await page.evaluate('document.querySelector("main [role=tab][data-state=active]").innerText.trim()'), 'ask.py');
+
+        await page.choose('hello.c', 'span');
+        await page.shows({ js: 'document.querySelector(".view-lines")?.innerText.includes("printf")' });
+        await page.click('.monaco-editor .view-lines');
+        await page.key('a', { ctrl: true });
+        await page.type('#include <stdio.h>\nint main() { int n; printf("n? "); scanf("%d", &n); printf("%d\\n", n * 2); }');
+        await page.key('Enter', { ctrl: true });
+        await page.shows('[Running C code...]');
+        await page.shows({ js: `document.querySelector('${input}')?.parentElement.parentElement.innerText.includes('n? ')` });
+        await page.click('main [role=tabpanel] > div');
+        await page.type('21\n');
+        await page.shows(ended);
+        assert.deepEqual((await lines()).slice(-3), ['n? 21', '42', ended]);
+    });
+
+    test('a small console is not cut off', async () => {
+        await page.click('main button:has(.lucide-chevron-down)');
+        const cutOff = () => page.evaluate(`[...document.querySelectorAll('main button:has(.lucide-chevron-up)')].map((button) => {
+            const bar = button.closest('.cursor-pointer').getBoundingClientRect();
+            return [bar.height > 30, Math.max(0, bar.bottom - innerHeight)];
+        })`);
+        for (const [width, height] of [[1280, 720], [1400, 757]]) {
+            await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+            await until(async () => JSON.stringify(await cutOff()) === '[[true,0]]', 'the bar');
+            await page.picture(`console-small-${width}`);
+        }
+        await page.send('Emulation.clearDeviceMetricsOverride');
+        await page.click('main button:has(.lucide-chevron-up)');
+    });
+
     test('notebooks work', async () => {
+        // Something else is chosen before.
+        await page.choose('ask.py', 'span');
         await page.file('book.ipynb');
+        assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.bg-sidebar-accent')].map((e) => e.innerText.trim())`), ['book.ipynb']);
+        await page.shows({ js: `[...document.querySelectorAll('main [data-slot=badge]')].some((e) => e.innerText === 'Notebook')` });
         await page.shows('Kernel Ready');
         await page.click('.monaco-editor .view-lines');
         await page.type('x = 41');

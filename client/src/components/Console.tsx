@@ -4,9 +4,9 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { useEditorStore, MAX_OUTPUT_ENTRIES_PER_CONSOLE } from '@/stores/useEditorStore';
 import type { EditorState } from '@/stores/useEditorStore';
 import { useSocket } from '@/hooks/useSocket';
+import { isOpen } from '@/lib/console';
 import { useTheme } from './theme-provider';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import {
   Tooltip,
@@ -68,6 +68,34 @@ const lightAnsiConverter = new AnsiToHtml({
   },
 });
 
+/** Where the user types for a program: right after what it has printed, as in a terminal. */
+function ProgramInput({ onSend, ref }: { onSend: (lines: string) => boolean; ref: React.Ref<HTMLTextAreaElement> }) {
+  const [text, setText] = useState('');
+  /** Programs get whole lines, also several at once. What comes after the last one stays here. */
+  const change = (text: string) => {
+    const end = text.lastIndexOf('\n') + 1;
+    if (end === 0 || onSend(text.slice(0, end))) setText(text.slice(end));
+  };
+  return (
+    <span className="group inline-grid max-w-full align-top">
+      {/* Makes the field as large as its text */}
+      <span aria-hidden className="invisible col-start-1 row-start-1 break-words">{text} </span>
+      <textarea
+        ref={ref} value={text} rows={1} aria-label="Input for the program" autoCapitalize="off" autoComplete="off" autoCorrect="off" spellCheck={false}
+        className="col-start-1 row-start-1 w-full resize-none overflow-hidden outline-none"
+        onChange={(event) => change(event.target.value)}
+        onKeyDown={(event) => {
+          // It ends the line wherever the cursor is, but only chooses a word in some input methods
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          change(`${text}\n`);
+        }}
+      />
+      <span aria-hidden className="pointer-events-none col-start-1 row-start-1 animate-pulse justify-self-end group-focus-within:hidden">|</span>
+    </span>
+  );
+}
+
 interface ConsoleProps {
   isMinimized: boolean;
   onToggleMinimize: () => void;
@@ -81,10 +109,9 @@ export function Console({ isMinimized, onToggleMinimize }: ConsoleProps) {
   const clearConsole = useEditorStore((state: EditorState) => state.clearConsole);
   const deleteConsole = useEditorStore((state: EditorState) => state.deleteConsole);
   const { sendInput } = useSocket();
-  const [inputValue, setInputValue] = useState('');
   const [autoScroll, setAutoScroll] = useState(true);
   const scrollingRefs = useRef<{ [key: string]: HTMLDivElement | null }>({});
-  const consoleInputRefs = useRef<{ [key: string]: HTMLInputElement | null }>({});
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   // Select the appropriate ANSI converter based on theme
   const ansiConverter = theme === 'dark' ? darkAnsiConverter : lightAnsiConverter;
@@ -100,13 +127,17 @@ export function Console({ isMinimized, onToggleMinimize }: ConsoleProps) {
     }
   }, [activeConsoleId, consoleArray.length, setActiveConsole]);
 
+  // The line that is not finished yet stands below the list, together with the input
+  const lastEntry = activeConsole?.output.at(-1);
+  const unfinished = isOpen(lastEntry) ? lastEntry : null;
+
   // Virtual list configuration for each console
   // Virtual list configuration - only for active console to avoid hook violations
   // We only need virtualization for the visible console anyway
   const rowVirtualizer = useVirtualizer({
-    count: activeConsole?.output.length || 0,
+    count: (activeConsole?.output.length ?? 0) - (unfinished ? 1 : 0),
     getScrollElement: () => activeConsoleId ? scrollingRefs.current[activeConsoleId] : null,
-    estimateSize: useCallback(() => 28, []),
+    estimateSize: useCallback(() => 23, []),
     overscan: 10,
     measureElement:
       typeof window !== 'undefined' && 'ResizeObserver' in window
@@ -115,6 +146,7 @@ export function Console({ isMinimized, onToggleMinimize }: ConsoleProps) {
   });
 
   // Auto-scroll to bottom when new output arrives in active console
+  const height = rowVirtualizer.getTotalSize();
   useEffect(() => {
     if (autoScroll && !isMinimized && activeConsole && activeConsole.output.length > 0) {
       setTimeout(() => {
@@ -124,31 +156,11 @@ export function Console({ isMinimized, onToggleMinimize }: ConsoleProps) {
         }
       }, 0);
     }
-  }, [activeConsole?.output.length, autoScroll, isMinimized, activeConsole?.fileId]);
+  }, [activeConsole?.output, height, autoScroll, isMinimized, activeConsole?.fileId]);
 
-  const handleSendInput = useCallback(() => {
-    if (inputValue.trim() && activeConsole?.isRunning) {
-      sendInput(activeConsole.fileId, inputValue + '\n');
-      setInputValue('');
-    }
-  }, [inputValue, activeConsole?.isRunning, activeConsole?.fileId, sendInput]);
-
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        handleSendInput();
-      }
-    },
-    [handleSendInput]
-  );
-
-  // Focus input when console area is clicked
-  const handleConsoleClick = useCallback((fileId: string) => {
-    const inputElem = consoleInputRefs.current[fileId];
-    if (inputElem) {
-      inputElem.focus();
-    }
+  // Focus input when console area is clicked, but not after selecting text to copy it
+  const handleConsoleClick = useCallback(() => {
+    if (window.getSelection()?.isCollapsed !== false) inputRef.current?.focus();
   }, []);
 
   const handleClearConsole = useCallback(() => {
@@ -190,7 +202,8 @@ export function Console({ isMinimized, onToggleMinimize }: ConsoleProps) {
         {/* Console header - Minimizable */}
         <div 
           className={cn(
-            "flex items-center justify-between px-4 py-3 border-b shrink-0 cursor-pointer select-none",
+            // With the line above it as high as the room for a minimized console
+            "flex h-[calc(2.5rem-1px)] items-center justify-between px-4 border-b shrink-0 cursor-pointer select-none",
             "bg-muted/20 hover:bg-muted/30 transition-colors"
           )}
           onClick={onToggleMinimize}
@@ -358,89 +371,48 @@ export function Console({ isMinimized, onToggleMinimize }: ConsoleProps) {
                       {/* Output area - Click to focus input */}
                       <div
                         ref={(el) => { scrollingRefs.current[console.fileId] = el; }}
-                        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden font-mono text-sm cursor-text"
-                        onClick={() => handleConsoleClick(console.fileId)}
+                        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-1 font-mono text-sm leading-relaxed cursor-text"
+                        onClick={handleConsoleClick}
                       >
-                        {console.output.length === 0 ? (
+                        {console.output.length === 0 && !console.isRunning ? (
                           <div className="flex flex-col items-center justify-center py-12 space-y-4">
                             <div className="text-center space-y-1">
                               <p className="text-muted-foreground font-medium">Output will appear here</p>
                               <p className="text-xs text-muted-foreground/70">Run your code to see results</p>
                             </div>
                           </div>
-                        ) : isActive && rowVirtualizer ? (
-                          <div style={{ height: `${rowVirtualizer.getTotalSize() + 28}px`, width: '100%', position: 'relative' }}>
-                            {rowVirtualizer.getVirtualItems().map((virtualItem: any) => {
-                              const entry = console.output[virtualItem.index];
-                              return (
-                                <div
-                                  key={`${entry.timestamp}-${virtualItem.index}`}
-                                  data-index={virtualItem.index}
-                                  ref={rowVirtualizer.measureElement}
-                                  style={{
-                                    position: 'absolute',
-                                    top: 0,
-                                    left: 0,
-                                    width: '100%',
-                                    transform: `translateY(${virtualItem.start}px)`,
-                                  }}
-                                  className="px-4 py-1 leading-relaxed whitespace-pre-wrap break-words"
-                                >
-                                  {renderOutput(entry.data, entry.type)}
-                                </div>
-                              );
-                            })}
-                            {/* Inline prompt line at bottom */}
-                            {console.isRunning && (
-                              <div
-                                style={{
-                                  position: 'absolute',
-                                  top: rowVirtualizer.getTotalSize(),
-                                  left: 0,
-                                  width: '100%',
-                                  height: '28px',
-                                }}
-                                className="px-4 py-1 leading-relaxed flex items-center gap-1"
-                              >
-                                <span className="text-green-600 dark:text-green-400 font-bold">❯</span>
-                                <span className="text-foreground">{inputValue}</span>
-                                <span className="animate-pulse text-foreground">|</span>
-                              </div>
-                            )}
-                          </div>
-                        ) : !isActive ? null : (
-                          // Fallback for non-virtualized display (if virtualizer fails)
-                          <div className="px-4 py-1">
-                            {console.output.map((entry, idx) => (
-                              <div
-                                key={`${entry.timestamp}-${idx}`}
-                                className="leading-relaxed whitespace-pre-wrap break-words"
-                              >
-                                {renderOutput(entry.data, entry.type)}
-                              </div>
-                            ))}
-                            {/* Inline prompt line at bottom */}
-                            {console.isRunning && (
-                              <div className="leading-relaxed flex items-center gap-1">
-                                <span className="text-green-600 dark:text-green-400 font-bold">❯</span>
-                                <span className="text-foreground">{inputValue}</span>
-                                <span className="animate-pulse text-foreground">|</span>
-                              </div>
-                            )}
-                          </div>
+                        ) : isActive && (
+                          <>
+                            <div style={{ height: `${height}px`, width: '100%', position: 'relative' }}>
+                              {rowVirtualizer.getVirtualItems().map((virtualItem) => {
+                                const entry = console.output[virtualItem.index];
+                                return (
+                                  <div
+                                    key={`${entry.timestamp}-${virtualItem.index}`}
+                                    data-index={virtualItem.index}
+                                    ref={rowVirtualizer.measureElement}
+                                    style={{
+                                      position: 'absolute',
+                                      top: 0,
+                                      left: 0,
+                                      width: '100%',
+                                      transform: `translateY(${virtualItem.start}px)`,
+                                    }}
+                                    className="px-4 whitespace-pre-wrap break-words"
+                                  >
+                                    {renderOutput(entry.data, entry.type)}
+                                    {entry.typed !== undefined && <span className="text-green-700 dark:text-green-400">{entry.typed}</span>}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                            <div className="px-4 whitespace-pre-wrap break-words">
+                              {unfinished && renderOutput(unfinished.data, unfinished.type)}
+                              {console.isRunning && <ProgramInput key={console.sessionId} ref={inputRef} onSend={(lines) => sendInput(console.fileId, lines)} />}
+                            </div>
+                          </>
                         )}
                       </div>
-
-                      {/* Hidden input - captures keyboard events. Tiny, as the page would scroll sideways to show it */}
-                      <Input
-                        ref={(el) => { consoleInputRefs.current[console.fileId] = el; }}
-                        value={inputValue}
-                        onChange={(e) => setInputValue(e.target.value)}
-                        onKeyDown={handleKeyDown}
-                        disabled={!console.isRunning}
-                        className="absolute h-px w-px p-0 opacity-0 pointer-events-none"
-                        aria-hidden="true"
-                      />
                     </TabsContent>
                   );
                 })}

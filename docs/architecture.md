@@ -69,6 +69,7 @@ Located in `client/src/`.
 | `stores/useEditorStore.ts` | Files, tabs and console output |
 | `stores/useServerStore.ts` | What the server says about itself: whether programs have internet |
 | `lib/socket.ts` | The one Socket.IO connection |
+| `lib/console.ts` | Puts the output of a program and what was typed for it on lines, as a terminal does. The server has none for programs |
 | `lib/monaco.ts` | The editor and its workers. Import `Editor` from here, because the package itself loads them from the internet |
 | `hooks/useSocket.ts`, `hooks/useNotebookKernel.ts` | Run, Stop and input; notebooks |
 | `components/CodeEditor.tsx`, `NotebookEditor.tsx`, `Console.tsx` | Editor, notebook, console |

@@ -2,6 +2,11 @@ import '@testing-library/jest-dom';
 import { afterEach, vi } from 'vitest';
 import { cleanup } from '@testing-library/react';
 
+// jsdom has no IndexedDB, where the store keeps the files
+vi.mock('@/lib/idb-storage', () => ({
+  idbStorage: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
+}));
+
 // Cleanup after each test
 afterEach(() => {
   cleanup();
@@ -24,11 +29,11 @@ Object.defineProperty(window, 'matchMedia', {
 });
 
 // Mock ResizeObserver
-globalThis.ResizeObserver = vi.fn().mockImplementation(() => ({
-  observe: vi.fn(),
-  unobserve: vi.fn(),
-  disconnect: vi.fn(),
-})) as any;
+globalThis.ResizeObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};
 
 // Mock IntersectionObserver
 globalThis.IntersectionObserver = vi.fn().mockImplementation(() => ({

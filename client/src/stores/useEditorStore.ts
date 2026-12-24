@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
+import { addOutput, addTyped, type OutputEntry } from '@/lib/console';
 import { idbStorage } from '@/lib/idb-storage';
 
 // Constants for storage limits
@@ -36,12 +37,6 @@ export interface FileNode {
   isBinary?: boolean; // Flag for binary files (images, etc.)
 }
 
-export interface OutputEntry {
-  type: 'stdout' | 'stderr' | 'system';
-  data: string;
-  timestamp: number;
-}
-
 export interface ConsoleState {
   fileId: string;
   filePath: string; // Display name: "file.py" or "folder/file.py"
@@ -50,6 +45,7 @@ export interface ConsoleState {
   sessionId: string | null;
   createdAt: number;
   executionTime: number | null; // Execution time in milliseconds
+  hasInput: boolean; // Whether something was typed for the program
 }
 
 export interface EditorState {
@@ -89,7 +85,9 @@ export interface EditorState {
   deleteConsole: (fileId: string) => void;
   setActiveConsole: (fileId: string | null) => void;
   clearConsole: (fileId: string) => void;
-  appendOutputToConsole: (fileId: string, entry: Omit<OutputEntry, 'timestamp'>) => void;
+  appendOutputToConsole: (fileId: string, entry: Pick<OutputEntry, 'type' | 'data'>) => void;
+  /** Show what was sent to a program. */
+  appendTypedToConsole: (fileId: string, typed: string) => void;
   setConsoleRunning: (fileId: string, running: boolean) => void;
   setConsoleExecutionTime: (fileId: string, time: number) => void;
   getConsoleByFileId: (fileId: string) => ConsoleState | undefined;
@@ -472,6 +470,7 @@ export const useEditorStore = create<EditorState>()(
                 // Preserve original createdAt if console exists, otherwise use current time
                 createdAt: existingConsole?.createdAt ?? Date.now(),
                 executionTime: null,
+                hasInput: false,
               },
             },
             activeConsoleId: fileId,
@@ -517,27 +516,24 @@ export const useEditorStore = create<EditorState>()(
         });
       },
 
-      appendOutputToConsole: (fileId: string, entry: Omit<OutputEntry, 'timestamp'>) => {
+      appendOutputToConsole: (fileId, entry) => {
         set(state => {
           const console = state.consoles[fileId];
           if (!console) return state;
 
-          let newOutput = [...console.output, { ...entry, timestamp: Date.now() }];
-          // Maintain max output entries per console to prevent memory bloat
-          // When buffer exceeds limit, discard oldest entries (keep only most recent)
-          if (newOutput.length > MAX_OUTPUT_ENTRIES_PER_CONSOLE) {
-            newOutput = newOutput.slice(-MAX_OUTPUT_ENTRIES_PER_CONSOLE);
-          }
+          // When the buffer exceeds the limit, discard the oldest entries
+          const output = addOutput(console.output, entry).slice(-MAX_OUTPUT_ENTRIES_PER_CONSOLE);
+          return { consoles: { ...state.consoles, [fileId]: { ...console, output } } };
+        });
+      },
 
-          return {
-            consoles: {
-              ...state.consoles,
-              [fileId]: {
-                ...console,
-                output: newOutput,
-              },
-            },
-          };
+      appendTypedToConsole: (fileId, typed) => {
+        set(state => {
+          const console = state.consoles[fileId];
+          if (!console) return state;
+
+          const output = addTyped(console.output, typed).slice(-MAX_OUTPUT_ENTRIES_PER_CONSOLE);
+          return { consoles: { ...state.consoles, [fileId]: { ...console, output, hasInput: true } } };
         });
       },
 
