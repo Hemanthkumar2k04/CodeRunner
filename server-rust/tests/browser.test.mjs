@@ -88,6 +88,13 @@ class Page {
         }
     }
 
+    /** Click on whatever has this text. */
+    async choose(text, among = 'button, a, [role=menuitem], [role=treeitem], label') {
+        await this.shows({ js: `!!(window.found = [...document.querySelectorAll(${JSON.stringify(among)})].find((e) => e.innerText.trim() === ${JSON.stringify(text)} && e.offsetParent))` });
+        await this.evaluate('document.querySelectorAll("[data-chosen]").forEach((e) => e.removeAttribute("data-chosen")); window.found.setAttribute("data-chosen", "")');
+        await this.click('[data-chosen]');
+    }
+
     type(text) {
         return this.send('Input.insertText', { text });
     }
@@ -184,9 +191,8 @@ else {
         await page.shows('Hello Ananya');
         await page.type('1\n2\n');
         await page.key('Enter');
-        await page.shows('Age: ');
+        await page.shows({ js: `document.querySelector('${input}')?.parentElement.parentElement.innerText.includes('Age: ')` });
         await page.type('20');
-        await page.picture('console-input');
         await page.key('Enter');
         await page.shows('[Process exited with code 3]');
         const expected = ['Student: Ananya', 'Hello Ananya', '1', '2', "Age: 20", "['1', '2', ''] 20", '[Process exited with code 3]'];
@@ -217,7 +223,6 @@ else {
         for (const [width, height] of [[1280, 720], [1400, 757]]) {
             await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
             await until(async () => JSON.stringify(await cutOff()) === '[[true,0]]', 'the bar');
-            await page.picture(`console-small-${width}`);
         }
         await page.send('Emulation.clearDeviceMetricsOverride');
         await page.click('main button:has(.lucide-chevron-up)');
