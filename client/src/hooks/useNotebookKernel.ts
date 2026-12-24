@@ -19,8 +19,21 @@ export interface CellOutput {
 
 export interface CellExecution {
   executionCount: number | null;
-  status: 'idle' | 'running' | 'finished' | 'error';
+  status: 'idle' | 'waiting' | 'running' | 'finished' | 'error';
   outputs: CellOutput[];
+}
+
+const NOT_RUN = 'This cell was not run.';
+const NOT_DONE = 'This cell was not run to its end.';
+const CONNECTION_LOST = 'The connection to the server was lost, so the variables are gone. Run the cells again from the top.';
+
+/** End the cells that run or wait, because their kernel is gone. */
+function endCells(executions: Map<string, CellExecution>): Map<string, CellExecution> {
+  return new Map([...executions].map(([id, execution]) => [id, execution.status !== 'running' && execution.status !== 'waiting' ? execution : {
+    ...execution,
+    status: 'error' as const,
+    outputs: [...execution.outputs, { type: 'error' as const, content: execution.status === 'running' ? NOT_DONE : NOT_RUN }],
+  }]));
 }
 
 /**
@@ -35,6 +48,8 @@ export function useNotebookKernel(notebookId: string) {
 
   // Track current executing cell
   const currentCellRef = useRef<string | null>(null);
+  /** Cells that were run before there was a kernel. Once there is one, the server keeps those that wait. */
+  const early = useRef<{ cellId: string; code: string }[]>([]);
 
   // Initialize cell execution state
   const initCellExecution = useCallback((cellId: string) => {
@@ -72,42 +87,19 @@ export function useNotebookKernel(notebookId: string) {
     }
     const sock = getSocket() || connectSocket();
     setKernelStatus('starting');
-    setError(null);
     sock.emit('kernel:start', { notebookId, language: 'python' });
   }, [notebookId, kernelStatus]);
 
-  // Execute cell
+  /** Run a cell, or let it wait until those before it are done. If there is no kernel, this starts one. */
   const executeCell = useCallback((cellId: string, code: string) => {
-    if (!kernelId) {
-      setError('Kernel not started');
+    setError(null);
+    setCellExecutions(prev => new Map(prev).set(cellId, { executionCount: null, status: 'waiting', outputs: [] }));
+    if (kernelId && kernelStatus !== 'dead') {
+      getSocket()?.emit('kernel:execute', { kernelId, cellId, code });
       return;
     }
-    if (kernelStatus === 'busy') {
-      setError('Kernel is busy');
-      return;
-    }
-
-    const sock = getSocket();
-    if (!sock) {
-      setError('Socket not connected');
-      return;
-    }
-
-    currentCellRef.current = cellId;
-    
-    // Clear previous outputs and set status to running
-    setCellExecutions(prev => {
-      const next = new Map(prev);
-      next.set(cellId, {
-        executionCount: null,
-        status: 'running',
-        outputs: [],
-      });
-      return next;
-    });
-
-    sock.emit('kernel:execute', { kernelId, cellId, code });
-  }, [kernelId, kernelStatus]);
+    if (early.current.push({ cellId, code }) === 1) startKernel();
+  }, [kernelId, kernelStatus, startKernel]);
 
   // Interrupt kernel
   const interruptKernel = useCallback(() => {
@@ -143,7 +135,7 @@ export function useNotebookKernel(notebookId: string) {
       if (data.notebookId === notebookId) {
         setKernelId(data.kernelId);
         setKernelStatus('idle');
-        setError(null);
+        for (const cell of early.current.splice(0)) sock.emit('kernel:execute', { kernelId: data.kernelId, ...cell });
       }
     };
 
@@ -171,6 +163,11 @@ export function useNotebookKernel(notebookId: string) {
       
       setKernelStatus(data.status);
 
+      if (data.status === 'dead' && early.current.length > 0) {
+        early.current = [];
+        setCellExecutions(endCells);
+      }
+
       // If kernel becomes idle, mark current cell as finished
       if (data.status === 'idle' && currentCellRef.current) {
         setCellExecutions(prev => {
@@ -192,6 +189,7 @@ export function useNotebookKernel(notebookId: string) {
     const handleExecutionStarted = (data: { kernelId: string; cellId: string; executionCount: number }) => {
       if (data.kernelId !== kernelId) return;
 
+      currentCellRef.current = data.cellId;
       setCellExecutions(prev => {
         const next = new Map(prev);
         const existing = next.get(data.cellId);
@@ -199,6 +197,7 @@ export function useNotebookKernel(notebookId: string) {
           next.set(data.cellId, {
             ...existing,
             executionCount: data.executionCount,
+            status: 'running',
           });
         }
         return next;
@@ -278,9 +277,20 @@ export function useNotebookKernel(notebookId: string) {
       currentCellRef.current = null;
     };
 
+    // The server ends the kernels of a connection together with it
+    const handleDisconnect = () => {
+      if (kernelId) setError(CONNECTION_LOST);
+      early.current = [];
+      currentCellRef.current = null;
+      setCellExecutions(endCells);
+      setKernelId(null);
+      setKernelStatus('disconnected');
+    };
+
     // Get or create socket and register event listeners
     const sock = getSocket() || connectSocket();
-    
+
+    sock.on('disconnect', handleDisconnect);
     sock.on('kernel:started', handleKernelStarted);
     sock.on('kernel:output', handleKernelOutput);
     sock.on('kernel:status', handleKernelStatus);
@@ -292,6 +302,7 @@ export function useNotebookKernel(notebookId: string) {
     sock.on('kernel:cell_complete', handleCellComplete);
 
     return () => {
+      sock.off('disconnect', handleDisconnect);
       sock.off('kernel:started', handleKernelStarted);
       sock.off('kernel:output', handleKernelOutput);
       sock.off('kernel:status', handleKernelStatus);

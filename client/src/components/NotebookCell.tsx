@@ -13,6 +13,7 @@ import {
   Code,
   FileText,
   GripVertical,
+  Hourglass,
   X
 } from 'lucide-react';
 import type { NotebookCell as NotebookCellType, NotebookOutput } from '@/lib/notebook-utils';
@@ -24,6 +25,8 @@ interface NotebookCellProps {
   index: number;
   isActive: boolean;
   isRunning: boolean;
+  /** For the cells before it, or for the kernel. */
+  isWaiting: boolean;
   executionCount: number | null;
   outputs: CellOutputType[];
   language: string;
@@ -45,6 +48,7 @@ export function NotebookCell({
   index: _index,
   isActive,
   isRunning,
+  isWaiting,
   executionCount,
   outputs,
   language,
@@ -86,7 +90,9 @@ export function NotebookCell({
       {cell.cell_type === 'code' && (
         <div className="w-10 flex-shrink-0 flex items-center justify-end pt-3">
           {isRunning ? (
-            <div className="w-4 h-4 border-2 border-yellow-500 border-t-transparent rounded-full animate-spin" />
+            <div className="w-4 h-4 border-2 border-yellow-500 border-t-transparent rounded-full animate-spin" role="img" aria-label="Runs" />
+          ) : isWaiting ? (
+            <Hourglass className="h-4 w-4 text-muted-foreground" role="img" aria-label="Waits" />
           ) : executionCount !== null ? (
             <span className="text-xs text-muted-foreground font-mono">
               [{executionCount}]
@@ -148,7 +154,8 @@ export function NotebookCell({
               size="sm"
               className="h-6 w-6 p-0"
               onClick={(e) => { e.stopPropagation(); onRun(); }}
-              disabled={isRunning}
+              disabled={isRunning || isWaiting}
+              aria-label="Run this cell"
             >
               <Play className="h-3 w-3" />
             </Button>

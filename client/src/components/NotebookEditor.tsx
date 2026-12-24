@@ -54,7 +54,6 @@ export function NotebookEditor({
     kernelId,
     kernelStatus,
     error: kernelError,
-    startKernel,
     executeCell,
     interruptKernel,
     restartKernel,
@@ -157,38 +156,16 @@ export function NotebookEditor({
     });
   }, [onContentChange]);
 
-  // Run a single cell using the kernel
+  // Run a cell, unless it runs or waits already
   const runCell = useCallback((cellId: string) => {
     const cell = notebook.cells.find(c => c.id === cellId);
     if (!cell || cell.cell_type !== 'code' || !cell.source.trim()) return;
+    const status = getCellExecution(cellId)?.status;
+    if (status !== 'running' && status !== 'waiting') executeCell(cellId, cell.source);
+  }, [notebook, getCellExecution, executeCell]);
 
-    if (kernelStatus !== 'idle') {
-      if (kernelStatus === 'disconnected' || kernelStatus === 'dead') {
-        startKernel();
-        // Queue execution after kernel starts
-        return;
-      }
-      return; // Kernel is busy
-    }
-
-    executeCell(cellId, cell.source);
-  }, [notebook, kernelStatus, startKernel, executeCell]);
-
-  // Run all cells sequentially
-  const runAllCells = useCallback(async () => {
-    for (const cell of notebook.cells) {
-      if (cell.cell_type === 'code' && cell.source.trim()) {
-        // Wait for kernel to be idle before running next cell
-        if (kernelStatus === 'busy') {
-          // TODO: Queue cells for execution
-          break;
-        }
-        executeCell(cell.id, cell.source);
-        // Simple delay to allow sequential execution
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-    }
-  }, [notebook, kernelStatus, executeCell]);
+  // Run all cells one after the other
+  const runAllCells = () => notebook.cells.forEach(({ id }) => runCell(id));
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -284,7 +261,6 @@ export function NotebookEditor({
                 variant="default"
                 size="sm"
                 onClick={runAllCells}
-                disabled={kernelStatus === 'busy'}
               >
                 <Play className="h-4 w-4 mr-1" />
                 Run All
@@ -335,9 +311,9 @@ export function NotebookEditor({
             </TooltipTrigger>
             <TooltipContent>
               {kernelStatus === 'disconnected' 
-                ? 'Click Run to start kernel'
+                ? 'Run a cell to start the kernel'
                 : kernelStatus === 'dead'
-                ? 'Click Restart to recover'
+                ? 'Run a cell to start it again'
                 : `Python kernel: ${kernelStatus}`
               }
             </TooltipContent>
@@ -353,7 +329,7 @@ export function NotebookEditor({
         {/* Kernel error banner */}
         {kernelError && (
           <div className="px-4 py-2 bg-destructive/10 border-b border-destructive/20 text-destructive text-sm">
-            Kernel Error: {kernelError}
+            {kernelError}
           </div>
         )}
 
@@ -369,6 +345,7 @@ export function NotebookEditor({
                   index={index}
                   isActive={activeCellId === cell.id}
                   isRunning={cellExecution?.status === 'running'}
+                  isWaiting={cellExecution?.status === 'waiting'}
                   executionCount={cellExecution?.executionCount ?? null}
                   outputs={cellExecution?.outputs ?? []}
                   language={language}

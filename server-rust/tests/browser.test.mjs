@@ -246,6 +246,45 @@ else {
         await page.shows('sum 42');
     });
 
+    test('cells of a notebook wait for each other, and for Python', async () => {
+        await page.file('queue.ipynb');
+        await page.shows('Kernel Ready');
+        const cells = [
+            'import time; time.sleep(2); print("first", 1)',
+            'print("second", 2)',
+            'import os; os._exit(3)',
+            'print("after", 4)',
+        ];
+        /** Write a cell and run it, which leads to the next one. */
+        const run = async (i) => {
+            await page.shows({ js: `document.querySelectorAll('.monaco-editor').length === ${i + 1}` });
+            await page.evaluate(`document.querySelectorAll('.monaco-editor')[${i}].id = 'cell${i}'`);
+            await until(async () => {
+                await page.click(`#cell${i} .view-lines`);
+                return page.evaluate(`document.querySelector('#cell${i}').contains(document.activeElement)`);
+            }, `cell ${i}`);
+            await page.type(cells[i]);
+            await page.key('Enter', { shift: true });
+        };
+        await run(0);
+        await page.shows({ js: `!!document.querySelector('[aria-label=Runs]')` });
+        await run(1);
+        await page.shows({ js: `!!document.querySelector('[aria-label=Runs]') && !!document.querySelector('[aria-label=Waits]')` });
+        await page.shows('second 2');
+        assert.ok(await page.evaluate('document.body.innerText.includes("first 1")'));
+        // Python ends, and the next cell starts it again.
+        await run(2);
+        await page.shows('The kernel stopped with exit code 3. Its variables are gone.');
+        await run(3);
+        await page.shows('after 4');
+        await page.shows('Kernel Ready');
+        // All of them, one after the other. The first one is slow.
+        await page.choose('Run All');
+        await page.shows({ js: `document.querySelectorAll('[aria-label=Waits]').length === 3` });
+        await page.shows('The kernel stopped with exit code 3.');
+        await page.shows('This cell was not run.');
+    });
+
     test('shows whether programs have internet', async () => {
         await page.shows('Internet: off');
         await server.internet('on');
